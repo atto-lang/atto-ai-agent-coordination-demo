@@ -145,3 +145,22 @@ g++ -pthread /tmp/atto-c.o /tmp/atto-cpp.o -o /tmp/atto-abi
 Both GCC 14.2 optimized and Clang 17 ASan/UBSan (instrumented C and C++ objects and executable) returned ATTO_LLAMA_C_ABI_PASS, ATTO_LLAMA_C_LOAD_FAILURE_PASS and separately ATTO_LLAMA_STUB_PASS. All three committed blobs match the locally compiled inputs. This is C-to-C++ host ABI evidence against a synthetic stub, not real llama.cpp or guest execution.
 
 Additional cross-backend acceptance L06: a failed or interrupted model validation must not publish a usable model/session handle; verify rejected opens and unchanged output, and safe retirement when cleanup is known to succeed. L07: compile an independent consumer against the public C header and check exact status values, invalid output preservation, owner/session isolation and stale generation rejection. A production adapter still requires real engine/model qualification and fail-closed uncertain teardown; a blocking mutex must not execute on an actor carrier. No cryptographic authentication or secure erasure is established.
+
+## Dedicated inference worker prototype (host only)
+
+The bounded two-lane native worker in `tests/inference-worker-test.cpp` (blob `4868f929464f86fb2b54d2a261762ecba8efb8f7`) runs one trusted decode callback on a separate thread outside the scheduler mutex. Admission and polling use short mutex-protected sections (not wait-free); tickets never wrap; one outstanding job per lane bounds memory. Queued cancellation never enters the engine. Running cancellation retains the lane and discards the result after physical completion, quarantining the context. Failed decode publishes error status only and quarantines on consumption. Reset is a trusted host operation after verified context retirement, not proof of actual retirement. Destruction drains and joins; a stuck callback can block destruction indefinitely, so do not invoke it on an actor carrier.
+
+Local exact-blob evidence: GCC 14.2 -O2 and Clang 17 -O1 ASan/UBSan, C++17, -Wall -Wextra -Werror -pthread, returned ATTO_INFERENCE_WORKER_HOST_PASS; 100 additional GCC executions passed with a 5-second external timeout each. Three native single-fault mutations (early cancellation refund, error token publication, bypass of cancellation quarantine) all aborted with exit 134. No real llama.cpp or compiled guest used.
+
+`node tests/inference-worker-model.mjs` (blob `14c307c92138cccbfd3ae680522fc9386ae5cb4a`) checks 321 reachable states, 8,667 transitions and 997 state changes in the isolated V8 model evaluation. All five mutants were detected (fixed priority, cancelled result publication, stale ticket, early refund, reset while running). Two lanes and two tickets per lane are bounded; failed completion abstracts directly to quarantine rather than the native error-status consumption transition. Fairness means a continuously queued lane is overtaken at most once, conditional on dispatch progressing and callbacks returning. This is not a temporal bound or a refinement proof of C++ synchronization.
+
+| ID | Required native guest and adapter observation |
+| --- | --- |
+| W01 | Saturated lane rejects admission without changing the original ticket or output. |
+| W02 | Queued cancellation does not execute decode; running cancellation keeps physical capacity until actual completion. |
+| W03 | Cancelled output is suppressed and failed decode publishes error status only; context is quarantined until independently confirmed retirement. |
+| W04 | A stale ticket cannot cancel, consume, or reset a newer request. |
+| W05 | Under finite callbacks and progressing dispatch, a continuously queued two-lane request is overtaken at most once. |
+| W06 | A blocked inference callback does not execute on or park the actor carrier; shutdown/join runs only on a trusted non-carrier path. |
+
+All ten compiler tracks share these obligations; actual actor runtime integration and independent compiled guest evidence remain pending. No authenticated identity, actual GPU cancellation, production scheduler, unbounded liveness or real model inference is asserted. Existing #16 is the canonical inference work; legacy reservation draft and ML training work are not merged or superseded by this host prototype.
