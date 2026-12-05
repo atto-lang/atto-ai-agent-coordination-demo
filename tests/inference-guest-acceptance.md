@@ -193,3 +193,25 @@ Observed ATTO_LLAMA_JAVA_FFM_HOST_PASS. This qualifies a JVM host binding with J
 | C04 | Independently bind native ABI using backend's supported FFI; validate status, pointer widths, output preservation and handle lifetime. |
 
 No new compiler support claim. Real pinned llama.cpp/GGUF, actor integration, actual asynchronous streaming, JDK25/Graal AOT, hardware memory accounting and independent backend guest execution remain pending.
+
+## Uncertain context retirement (fail closed)
+
+Superseding adapter blob `fb72e98404cf3d7675a04117e81f8b7e7e54346b`, header `61aa39fc5a8e41c16b6f896f2386cb418d51a2f6`, regression `dd200425bbbc0a58630b1e153e5bd033963dbbce`. A context teardown exception may occur after destruction; repeating it can access freed memory. Context creation exceptions or synchronization/destruction exceptions during close freeze the engine: initial EXCEPTION, then POISONED for every public operation. Do not retry close, reuse the slot or unload model weights; supervised process retirement is required. This intentionally sacrifices availability and retains resources on uncertainty. Unsupported model validation now defers model cleanup to explicit shutdown. Model/backend initialization exceptions, allocator internals, process supervision and actual engine cleanup remain separate qualification obligations.
+
+Exact-blob local GCC 14.2 optimized and Clang 17 ASan/UBSan builds of the new teardown regression and original adapter stub test passed. Both toolchains also passed worker composition and 1,280 trace/7,680 prediction regressions per toolchain. OpenJDK 21.0.12.1 FFM test passed against the updated stub shared library. Removing the uncertainty guards in a local mutant caused AddressSanitizer heap-use-after-free in the second close (exit 1). The fault is synthetic; no real llama.cpp teardown defect is claimed.
+
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -DATTO_LLAMA_TEST_STUB -DATTO_LLAMA_NO_STUB_MAIN tests/llama_cpu_adapter.cpp tests/llama_cpu_teardown_test.cpp -o /tmp/atto-teardown
+timeout 15 /tmp/atto-teardown
+```
+Expected ATTO_LLAMA_UNCERTAIN_TEARDOWN_PASS. Also run Clang -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all with the same defines.
+
+`tests/llama-uncertain-teardown-model.mjs` (blob `87482c6c08a60a14d739ec47991ab22716f9e6da`) executed in isolated V8: 106 reachable states, 5,830 transitions, 401 state changes, all five named mutants detected. Two slots, two epochs, atomic transitions and abstract fault outcomes. Not a proof of library behavior or native synchronization.
+
+| ID | Required guest/adapter observation |
+| --- | --- |
+| U01 | A context destruction failure with uncertain physical outcome prevents further close attempts, new admissions, result publication and model unload. |
+| U02 | A context creation exception with unknown allocation outcome blocks further engine operations; outputs unchanged. |
+| U03 | Supervised process retirement is the only recovery path for an uncertain engine; no in-process capacity refund is inferred. |
+
+U01 is exercised against the native stub, U02 is modeled but the native fault injection for creation is pending, U03 supervisor implementation remains pending. These obligations supplement the 60 existing scenarios across all ten tracks. Actual compiled Atto guests and real pretrained-model execution remain unqualified.
