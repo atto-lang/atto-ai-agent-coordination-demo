@@ -164,3 +164,32 @@ Local exact-blob evidence: GCC 14.2 -O2 and Clang 17 -O1 ASan/UBSan, C++17, -Wal
 | W06 | A blocked inference callback does not execute on or park the actor carrier; shutdown/join runs only on a trusted non-carrier path. |
 
 All ten compiler tracks share these obligations; actual actor runtime integration and independent compiled guest evidence remain pending. No authenticated identity, actual GPU cancellation, production scheduler, unbounded liveness or real model inference is asserted. Existing #16 is the canonical inference work; legacy reservation draft and ML training work are not merged or superseded by this host prototype.
+
+## Worker / adapter composition and host ABI portability
+
+Worker implementation is shared in `tests/inference-worker.h` (blob `a68e820663b2ea2921fcdcb318f852c1e6aafe54`). This replaces the inlined worker in the earlier standalone test; behavior unchanged, new standalone test blob `0ccfeb2ef3688b607f1144f21bfc9e78a4e9a3ee`. Composition test `tests/inference-worker-llama-test.cpp` blob `ce770917f5179f89da1daa4275d216f11bf99c94` links the existing adapter stub (blob `0e2d5bc07a81d9efee776dc605841f136203fb3f`). A deterministic gate stops the callback after decode has mutated its context but before publishing completion. Cancellation preserves occupancy, suppresses output, and forces explicit adapter close/reopen before trusted reset. Another session remains independent. Adapter failure after mutation poisons the context and publishes only status. This is trusted host composition, not a production worker API: caller must serialize lane lifecycle, prove physical retirement before reset, and keep callback storage live through worker join.
+
+Local exact-blob execution: GCC 14.2 -O2 and Clang 17 -O1 ASan/UBSan both passed standalone and composition tests, and 100 extra GCC composition executions passed. Three native mutants (early refund, error token publication, skipped quarantine) each exited 134. Build from repo root with C++17 -Wall -Wextra -Werror -pthread, defining ATTO_LLAMA_TEST_STUB and ATTO_LLAMA_NO_STUB_MAIN for adapter composition:
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -DATTO_LLAMA_TEST_STUB -DATTO_LLAMA_NO_STUB_MAIN tests/llama_cpu_adapter.cpp tests/inference-worker-llama-test.cpp -o /tmp/atto-composition
+timeout 10 /tmp/atto-composition
+```
+
+`tests/inference-worker-trace-test.cpp` (blob `bcb5a7a3b04984440ecf7174c7d48930b91848b8`) independently enumerates every pair of length-three binary histories and every order-preserving shuffle: 64 pairs × 20 shuffles = 1,280 traces and 7,680 predictions. Both GCC 14.2 optimized and Clang 17 ASan/UBSan returned ATTO_WORKER_TRACE_PASS 1280 7680, with the same flags as composition. Each submit/consume is sequential; this is bounded executable trace agreement with an independent counting oracle, not exhaustive thread-scheduler exploration or an unbounded refinement proof.
+
+`tests/LlamaCpuFfmTest.java` (blob `e2bd04702ed4d376087c3cb961218fab32a6ee72`) independently consumes the actual C ABI shared library using OpenJDK 21.0.12.1 preview FFM on Linux x86-64:
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -fPIC -shared -pthread -DATTO_LLAMA_TEST_STUB -DATTO_LLAMA_NO_STUB_MAIN tests/llama_cpu_adapter.cpp -o /tmp/libatto_llama_stub.so
+javac --enable-preview --release 21 -d /tmp tests/LlamaCpuFfmTest.java
+java --enable-preview --enable-native-access=ALL-UNNAMED -cp /tmp LlamaCpuFfmTest /tmp/libatto_llama_stub.so
+```
+Observed ATTO_LLAMA_JAVA_FFM_HOST_PASS. This qualifies a JVM host binding with JDK 21 preview APIs, not JDK 25 final FFM, GraalVM Native Image, or Atto guest lowering. The Java fixture calls synchronously; do not run such calls on an actor carrier.
+
+| ID | Required guest + adapter evidence |
+| --- | --- |
+| C01 | Cancel after decode mutates context but before result publication; suppress result and preserve occupancy until callback completion. |
+| C02 | Quarantined lane reopens only after successful old-context close and fresh session generation; stale worker tickets and engine handles fail. |
+| C03 | All bounded two-session token histories and ordered shuffles match independent numerical oracle, with no context bleed. |
+| C04 | Independently bind native ABI using backend's supported FFI; validate status, pointer widths, output preservation and handle lifetime. |
+
+No new compiler support claim. Real pinned llama.cpp/GGUF, actor integration, actual asynchronous streaming, JDK25/Graal AOT, hardware memory accounting and independent backend guest execution remain pending.
