@@ -9,7 +9,10 @@ extern "C" {
 #endif
 /* Trusted in-process host ABI. Owner IDs are not credentials. Pointers must
  * be valid for the call; concurrent callers must not share output storage.
- * Calls serialize internally and may block. Use a dedicated worker. */
+ * Calls serialize internally and may block. Use a dedicated worker.
+ * After uncertain context creation or teardown, EXCEPTION is returned once;
+ * subsequent operations return POISONED. Do not retry or unload; require
+ * supervised process retirement. This intentionally retains resources. */
 enum atto_llama_status {
     ATTO_LLAMA_OK = 0, ATTO_LLAMA_INVALID = 1, ATTO_LLAMA_CAPACITY = 2,
     ATTO_LLAMA_ENGINE = 3, ATTO_LLAMA_POISONED = 4, ATTO_LLAMA_EXCEPTION = 5

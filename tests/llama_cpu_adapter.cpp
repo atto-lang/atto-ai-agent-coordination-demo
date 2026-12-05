@@ -11,21 +11,21 @@
 #include <cstring>
 struct llama_model_params { int n_gpu_layers; };
 struct llama_context_params { unsigned n_ctx,n_batch,n_ubatch,n_seq_max; int n_threads,n_threads_batch; bool offload_kqv,op_offload; };
-struct llama_model { bool fail_vocab=false; }; struct llama_vocab {}; using llama_token=int32_t;
-struct llama_context { float logits[3]{}; int sum=0; bool fail=false; };
+struct llama_model { bool fail_vocab=false; bool fail_free=false; }; struct llama_vocab {}; using llama_token=int32_t;
+struct llama_context { float logits[3]{}; int sum=0; bool fail=false; bool fail_free=false; };
 struct llama_batch { llama_token* token; };
 static void llama_backend_init(){} static void llama_backend_free(){}
 static llama_model_params llama_model_default_params(){return {};}
 static llama_context_params llama_context_default_params(){return {};}
-static llama_model* llama_model_load_from_file(const char* p,llama_model_params){if(std::strcmp(p,"stub")==0)return new(std::nothrow) llama_model; if(std::strcmp(p,"stub-fail-vocab")==0)return new(std::nothrow) llama_model{true}; return nullptr;}
+static llama_model* llama_model_load_from_file(const char* p,llama_model_params){if(std::strcmp(p,"stub")==0)return new(std::nothrow) llama_model; if(std::strcmp(p,"stub-fail-vocab")==0)return new(std::nothrow) llama_model{true}; if(std::strcmp(p,"stub-fail-free")==0)return new(std::nothrow) llama_model{false,true}; return nullptr;}
 static void llama_model_free(llama_model* p){delete p;}
 static bool llama_model_has_encoder(const llama_model*){return false;}
 static bool llama_model_has_decoder(const llama_model*){return true;}
 static bool llama_model_is_recurrent(const llama_model*){return false;}
 static const llama_vocab* llama_model_get_vocab(const llama_model* m){if(m->fail_vocab)throw 1;static llama_vocab v;return &v;}
 static int llama_vocab_n_tokens(const llama_vocab*){return 3;}
-static llama_context* llama_init_from_model(llama_model*,llama_context_params){return new(std::nothrow) llama_context;}
-static void llama_free(llama_context* c){delete c;}
+static llama_context* llama_init_from_model(llama_model* m,llama_context_params){auto* c=new(std::nothrow) llama_context;if(c)c->fail_free=m->fail_free;return c;}
+static void llama_free(llama_context* c){const bool fail=c->fail_free;delete c;if(fail)throw 1;}
 static llama_batch llama_batch_get_one(llama_token* t,int){return {t};}
 static int llama_decode(llama_context* c,llama_batch b){c->sum+=*b.token==0?1:-1;if(*b.token==2){c->fail=true;return -2;}c->logits[0]=float(c->sum);c->logits[1]=float(-c->sum);c->logits[2]=-100;return 0;}
 static float* llama_get_logits_ith(llama_context* c,int){return c->logits;}
@@ -36,7 +36,7 @@ static void llama_synchronize(llama_context*){}
 namespace {
 // One trusted engine instance, two isolated contexts. Serialize engine calls.
 // Caller identity and pointer validity are the embedding host's responsibility.
-std::mutex mu; llama_model* model=nullptr; bool initialized=false, ready=false, terminal=false;
+std::mutex mu; llama_model* model=nullptr; bool initialized=false, ready=false, terminal=false, uncertain=false;
 int vocab_size=0; uint32_t context_limit=0;
 struct Slot { llama_context* ctx=nullptr; uint64_t epoch=0,owner=0; uint32_t count=0; bool poisoned=false; };
 std::array<Slot,2> slots{};
@@ -45,24 +45,29 @@ template<class F> int locked(F&& f) noexcept {try{std::lock_guard<std::mutex> lo
 }
 // status: 0 ok, 1 invalid/state, 2 capacity, 3 engine failure, 4 poisoned, 5 exception.
 extern "C" int atto_llama_load(const char* path,uint32_t limit) noexcept {return locked([&]{
+  if(uncertain)return 4;
   if(!path||!*path||limit<32||limit>512||initialized||terminal)return 1;
   initialized=true; llama_backend_init();
   auto p=llama_model_default_params();p.n_gpu_layers=0;
   model=llama_model_load_from_file(path,p);
   if(!model)return 3;
   const auto* v=llama_model_get_vocab(model);vocab_size=v?llama_vocab_n_tokens(v):0;
-  if(llama_model_has_encoder(model)||!llama_model_has_decoder(model)||llama_model_is_recurrent(model)||vocab_size<1||vocab_size>262144){llama_model_free(model);model=nullptr;return 3;}
+  if(llama_model_has_encoder(model)||!llama_model_has_decoder(model)||llama_model_is_recurrent(model)||vocab_size<1||vocab_size>262144){return 3;}
   context_limit=limit;ready=true;return 0;
 });}
 extern "C" int atto_llama_open(uint64_t owner,uint64_t* out) noexcept {return locked([&]{
+  if(uncertain)return 4;
   if(!ready||terminal||!model||!owner||!out)return 1;
   for(unsigned i=0;i<slots.size();++i){auto& s=slots[i];if(s.ctx||s.epoch==(std::numeric_limits<uint64_t>::max()>>1))continue;
     auto p=llama_context_default_params();p.n_ctx=context_limit;p.n_batch=1;p.n_ubatch=1;p.n_seq_max=1;p.n_threads=1;p.n_threads_batch=1;p.offload_kqv=false;p.op_offload=false;
-    auto* ctx=llama_init_from_model(model,p);if(!ctx)return 3;
+    llama_context* ctx=nullptr;
+    try { ctx=llama_init_from_model(model,p); } catch(...) { uncertain=true;ready=false;return 5; }
+    if(!ctx)return 3;
     s={ctx,s.epoch+1,owner,0,false};*out=(s.epoch<<1)|i;return 0;
   }return 2;
 });}
 extern "C" int atto_llama_step(uint64_t owner,uint64_t handle,int32_t token,int32_t* next) noexcept {return locked([&]{
+  if(uncertain)return 4;
   auto* s=lookup(owner,handle);if(!s||!next||token<0||token>=vocab_size)return 1;
   if(s->poisoned)return 4;
   if(s->count>=context_limit)return 2;
@@ -75,10 +80,17 @@ extern "C" int atto_llama_step(uint64_t owner,uint64_t handle,int32_t token,int3
   ++s->count;s->poisoned=false;*next=best;return 0;
 });}
 extern "C" int atto_llama_close(uint64_t owner,uint64_t handle) noexcept {return locked([&]{
+  if(uncertain)return 4;
   auto* s=lookup(owner,handle);if(!s)return 1;
-  s->poisoned=true;llama_synchronize(s->ctx);llama_free(s->ctx);auto e=s->epoch;*s={};s->epoch=e;return 0;
+  s->poisoned=true;
+  // A throwing teardown may already have destroyed the context. Freeze the
+  // engine on uncertainty: do not retry, reuse the slot, or unload weights.
+  try { llama_synchronize(s->ctx);llama_free(s->ctx); }
+  catch(...) { uncertain=true;ready=false;return 5; }
+  auto e=s->epoch;*s={};s->epoch=e;return 0;
 });}
 extern "C" int atto_llama_shutdown() noexcept {return locked([&]{
+  if(uncertain)return 4;
   if(!initialized||terminal)return 1;
   for(const auto& s:slots)if(s.ctx)return 2;
   ready=false;terminal=true;if(model){llama_model_free(model);model=nullptr;}llama_backend_free();return 0;
