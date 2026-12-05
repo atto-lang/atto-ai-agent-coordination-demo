@@ -129,3 +129,19 @@ Exact adapter blob `5f5c3acb5eaa8d02bff52a1c3caead9c0ed41177`: local GCC 14.2 -O
 | L05 | Reject context/session capacity overflow and unload with a live session; no physical resource oversubscription claim without engine measurements. |
 
 These supplement I01–I18, P01–P12, K01–K08 and T01–T05 across all ten compiler tracks. Real native guest and actual model execution remain required. Backend-specific unsupported capabilities are not passing cells.
+
+## C ABI readiness regression and independently compiled consumer
+
+The superseding adapter blob is `0e2d5bc07a81d9efee776dc605841f136203fb3f`, header `0b4b634576fefda74cc45c57d49caab4f8984e5f`, and C caller `a47c9329a35eba4aefa087d9072ddf1529db700e`. The engine becomes ready only after successful validation; a non-null partially initialized model cannot admit contexts. A stub fault throws after model allocation during vocabulary access; the C caller verifies failed load, no new session, unchanged output and explicit shutdown. Removing the ready/terminal admission guard causes this regression to abort (exit 134). The original native C++ stub suite remains separately executable.
+
+From the repository root:
+```sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -c tests/llama_cpu_c_abi_test.c -o /tmp/atto-c.o
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -DATTO_LLAMA_TEST_STUB -DATTO_LLAMA_NO_STUB_MAIN -c tests/llama_cpu_adapter.cpp -o /tmp/atto-cpp.o
+g++ -pthread /tmp/atto-c.o /tmp/atto-cpp.o -o /tmp/atto-abi
+/tmp/atto-abi
+/tmp/atto-abi load-failure
+```
+Both GCC 14.2 optimized and Clang 17 ASan/UBSan (instrumented C and C++ objects and executable) returned ATTO_LLAMA_C_ABI_PASS, ATTO_LLAMA_C_LOAD_FAILURE_PASS and separately ATTO_LLAMA_STUB_PASS. All three committed blobs match the locally compiled inputs. This is C-to-C++ host ABI evidence against a synthetic stub, not real llama.cpp or guest execution.
+
+Additional cross-backend acceptance L06: a failed or interrupted model validation must not publish a usable model/session handle; verify rejected opens and unchanged output, and safe retirement when cleanup is known to succeed. L07: compile an independent consumer against the public C header and check exact status values, invalid output preservation, owner/session isolation and stale generation rejection. A production adapter still requires real engine/model qualification and fail-closed uncertain teardown; a blocking mutex must not execute on an actor carrier. No cryptographic authentication or secure erasure is established.
