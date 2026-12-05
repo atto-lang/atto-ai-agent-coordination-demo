@@ -1,4 +1,5 @@
 // Draft CPU-only llama.cpp b6000 adapter. Real engine path requires pinned headers/library.
+#include "llama_cpu_adapter.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -10,18 +11,18 @@
 #include <cstring>
 struct llama_model_params { int n_gpu_layers; };
 struct llama_context_params { unsigned n_ctx,n_batch,n_ubatch,n_seq_max; int n_threads,n_threads_batch; bool offload_kqv,op_offload; };
-struct llama_model {}; struct llama_vocab {}; using llama_token=int32_t;
+struct llama_model { bool fail_vocab=false; }; struct llama_vocab {}; using llama_token=int32_t;
 struct llama_context { float logits[3]{}; int sum=0; bool fail=false; };
 struct llama_batch { llama_token* token; };
 static void llama_backend_init(){} static void llama_backend_free(){}
 static llama_model_params llama_model_default_params(){return {};}
 static llama_context_params llama_context_default_params(){return {};}
-static llama_model* llama_model_load_from_file(const char* p,llama_model_params){return std::strcmp(p,"stub")==0?new(std::nothrow) llama_model:nullptr;}
+static llama_model* llama_model_load_from_file(const char* p,llama_model_params){if(std::strcmp(p,"stub")==0)return new(std::nothrow) llama_model; if(std::strcmp(p,"stub-fail-vocab")==0)return new(std::nothrow) llama_model{true}; return nullptr;}
 static void llama_model_free(llama_model* p){delete p;}
 static bool llama_model_has_encoder(const llama_model*){return false;}
 static bool llama_model_has_decoder(const llama_model*){return true;}
 static bool llama_model_is_recurrent(const llama_model*){return false;}
-static const llama_vocab* llama_model_get_vocab(const llama_model*){static llama_vocab v;return &v;}
+static const llama_vocab* llama_model_get_vocab(const llama_model* m){if(m->fail_vocab)throw 1;static llama_vocab v;return &v;}
 static int llama_vocab_n_tokens(const llama_vocab*){return 3;}
 static llama_context* llama_init_from_model(llama_model*,llama_context_params){return new(std::nothrow) llama_context;}
 static void llama_free(llama_context* c){delete c;}
@@ -35,7 +36,7 @@ static void llama_synchronize(llama_context*){}
 namespace {
 // One trusted engine instance, two isolated contexts. Serialize engine calls.
 // Caller identity and pointer validity are the embedding host's responsibility.
-std::mutex mu; llama_model* model=nullptr; bool initialized=false, terminal=false;
+std::mutex mu; llama_model* model=nullptr; bool initialized=false, ready=false, terminal=false;
 int vocab_size=0; uint32_t context_limit=0;
 struct Slot { llama_context* ctx=nullptr; uint64_t epoch=0,owner=0; uint32_t count=0; bool poisoned=false; };
 std::array<Slot,2> slots{};
@@ -51,10 +52,10 @@ extern "C" int atto_llama_load(const char* path,uint32_t limit) noexcept {return
   if(!model)return 3;
   const auto* v=llama_model_get_vocab(model);vocab_size=v?llama_vocab_n_tokens(v):0;
   if(llama_model_has_encoder(model)||!llama_model_has_decoder(model)||llama_model_is_recurrent(model)||vocab_size<1||vocab_size>262144){llama_model_free(model);model=nullptr;return 3;}
-  context_limit=limit;return 0;
+  context_limit=limit;ready=true;return 0;
 });}
 extern "C" int atto_llama_open(uint64_t owner,uint64_t* out) noexcept {return locked([&]{
-  if(!model||!owner||!out)return 1;
+  if(!ready||terminal||!model||!owner||!out)return 1;
   for(unsigned i=0;i<slots.size();++i){auto& s=slots[i];if(s.ctx||s.epoch==(std::numeric_limits<uint64_t>::max()>>1))continue;
     auto p=llama_context_default_params();p.n_ctx=context_limit;p.n_batch=1;p.n_ubatch=1;p.n_seq_max=1;p.n_threads=1;p.n_threads_batch=1;p.offload_kqv=false;p.op_offload=false;
     auto* ctx=llama_init_from_model(model,p);if(!ctx)return 3;
@@ -80,9 +81,9 @@ extern "C" int atto_llama_close(uint64_t owner,uint64_t handle) noexcept {return
 extern "C" int atto_llama_shutdown() noexcept {return locked([&]{
   if(!initialized||terminal)return 1;
   for(const auto& s:slots)if(s.ctx)return 2;
-  terminal=true;if(model){llama_model_free(model);model=nullptr;}llama_backend_free();return 0;
+  ready=false;terminal=true;if(model){llama_model_free(model);model=nullptr;}llama_backend_free();return 0;
 });}
-#ifdef ATTO_LLAMA_TEST_STUB
+#if defined(ATTO_LLAMA_TEST_STUB) && !defined(ATTO_LLAMA_NO_STUB_MAIN)
 #include <cstdlib>
 #include <iostream>
 #include <thread>
