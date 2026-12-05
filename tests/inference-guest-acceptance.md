@@ -111,3 +111,21 @@ Exact tested Git blob: d068e64f7671d839720f3855253232b8f6e25c5b. GCC 14.2 and Cl
 | T05 | All bounded token histories agree with the independent arithmetic oracle, including deterministic tie breaking. |
 
 These five cases add a concrete CPU numerical reference to I01–I18, P01–P12 and K01–K08. All ten backend tracks must report actual guest/adapter evidence independently; this file alone qualifies none. A production C ABI needs caller/capability authentication, concurrent synchronization, validated model loading, thread/engine ownership, physical completion and cache accounting, and durable recovery. The pretrained-model/llama.cpp milestone remains open.
+
+## Real llama.cpp CPU adapter candidate
+
+The draft adapter `tests/llama_cpu_adapter.cpp` targets upstream llama.cpp b6000 commit `4762ad7316dcdec20016ab5985fb46a27902204d` (reviewed header blob `6f454a508a06c80bb92fab68f97f06e6cb95ccd5`). It has a process-global mutex, two contexts, per-slot nonwrapping incarnation IDs, caller-supplied owner identifiers, bounded token counts, greedy finite-logit selection and failed-decode quarantine. It uses the real engine API when ATTO_LLAMA_TEST_STUB is absent. The local test double is not linked into that path.
+
+Exact adapter blob `5f5c3acb5eaa8d02bff52a1c3caead9c0ed41177`: local GCC 14.2 -O2 and Clang 17 -O1 ASan/UBSan builds with -std=c++17 -Wall -Wextra -Werror -pthread -DATTO_LLAMA_TEST_STUB both returned ATTO_LLAMA_STUB_PASS. Local header inspection does not certify real-engine compilation. `tests/llama_cpu_smoke.cpp` blob `7d1e6996e39c0927a705ea9fb10ea4a9dfdf3f3d` compiled to objects with both compilers; link/run against real llama.cpp and model are NOT EXECUTED. Its three arguments are trusted model path and two distinct valid model token IDs. Run it against a locally provisioned, license-reviewed, digest-pinned GGUF with approved size and memory requirements. No model download, real decode, GPU inference, native Atto guest, authentication, secure erasure or physical memory quota is established. Owner identifiers are not credentials. The mutex serializes decode and can block callers: a production adapter must use a dedicated worker, not an actor carrier. The model-loading path is trusted-only and must be size/format/digest admitted outside this draft. Failed load/exception handling, upstream cleanup guarantees, real allocator bounds and finite-logit policy require real-engine validation before production.
+
+`node tests/llama-adapter-state-model.mjs` explores 540 states, 27,540 transitions, 2,220 state changes, and rejects all six single-fault variants. It is an atomic-turn bounded abstraction (two slots, two epochs, two tokens), not a refinement proof of C++ or the engine.
+
+| ID | Required guest + adapter evidence |
+| --- | --- |
+| L01 | Build and link real pinned llama.cpp CPU backend, excluding the stub macro; record model SHA256 and toolchain. |
+| L02 | Replay the same token history after interleaving another session; compare exact greedy tokens with a fresh isolated context. |
+| L03 | Reject foreign and stale handles without output publication; close/reopen uses a new incarnation. |
+| L04 | Inject actual backend decode failure; quarantine context, reject further steps and complete safe teardown. |
+| L05 | Reject context/session capacity overflow and unload with a live session; no physical resource oversubscription claim without engine measurements. |
+
+These supplement I01–I18, P01–P12, K01–K08 and T01–T05 across all ten compiler tracks. Real native guest and actual model execution remain required. Backend-specific unsupported capabilities are not passing cells.
