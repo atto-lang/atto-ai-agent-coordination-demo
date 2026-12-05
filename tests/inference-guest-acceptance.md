@@ -88,3 +88,26 @@ Run `node tests/inference-kv-page-model.mjs`. The bounded state machine uses two
 | K08 | Every page reference/pin count reconciles against actual session mappings and physical operation lifetimes. |
 
 These cases supplement P01–P12 and I01–I18 on all ten compiler targets. Require actual guest and adapter execution with versioned model identity, tenant sharing policy, capacity and device receipts. No production GPU allocator, real KV memory measurement, restart recovery, multi-domain sharing, ABA protection in the page model, or scheduler liveness is proven. The previous physical-lifetime model separately bounds two actor incarnations, and integration must refine both models jointly. The independent C++ oracle (blob cdd0fa69c07e33fa2a96df97898705df337026c2) was executed locally at Clang 17 -O1 with ASan/UBSan and GCC 14.2 -O2, both with -Wall -Wextra -Werror, yielding exactly 731 71638 2498 152. This is host-only evidence.
+
+## Executable synthetic CPU model (host-only)
+
+`tests/inference-tiny-cpu.cpp` contains a serialized C-ABI fixture for two fixed-capacity sessions against one immutable 3-token, 2-component weight matrix. Each step accumulates the token embedding and deterministically chooses the largest dot-product score (lowest token index on ties). It performs real arithmetic inference but is neither a pretrained transformer nor a deployable model engine. Owner IDs are supplied by a trusted caller and are not authentication. Output pointers must refer to valid writable host memory; calls must be serialized. The fixture does not expose actual device memory, asynchronous cancellation, secure zeroization, or cross-process persistence.
+
+Run with:
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/inference-tiny-cpu.cpp -o /tmp/atto-tiny
+/tmp/atto-tiny
+clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/inference-tiny-cpu.cpp -o /tmp/atto-tiny-san
+/tmp/atto-tiny-san
+```
+Exact tested Git blob: d068e64f7671d839720f3855253232b8f6e25c5b. GCC 14.2 and Clang 17 each returned `ATTO_TINY_CPU_HOST_PASS 73812`. The reference checks every nonempty prompt up to eight tokens (9,840 prompts), comparing 73,812 incremental outputs to independently calculated token-count scores. Interleaved sessions, foreign owner, stale handles, invalid input, capacity exhaustion, duplicate close, and reset on reuse have explicit checks.
+
+| ID | Portable guest/adapter acceptance requirement |
+| --- | --- |
+| T01 | Two independent actor-owned sessions share immutable weights and predict different tokens from different histories. |
+| T02 | Invalid token, foreign owner, and stale handle reject without publishing a result or mutating the admitted session. |
+| T03 | Third live session and ninth token reject at capacity; existing sessions remain usable. |
+| T04 | Closed slots reopen with a distinct generation and cleared context; an old handle cannot affect the new session. |
+| T05 | All bounded token histories agree with the independent arithmetic oracle, including deterministic tie breaking. |
+
+These five cases add a concrete CPU numerical reference to I01–I18, P01–P12 and K01–K08. All ten backend tracks must report actual guest/adapter evidence independently; this file alone qualifies none. A production C ABI needs caller/capability authentication, concurrent synchronization, validated model loading, thread/engine ownership, physical completion and cache accounting, and durable recovery. The pretrained-model/llama.cpp milestone remains open.
