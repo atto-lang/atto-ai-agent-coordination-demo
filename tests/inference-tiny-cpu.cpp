@@ -55,6 +55,28 @@ extern "C" int atto_fixture_close(uint64_t owner,uint64_t handle){
   auto* s=lookup(owner,handle);if(!s)return 1;
   const auto epoch=s->epoch;*s={};s->epoch=epoch;return 0;
 }
+// Enumerate every prompt of length 0..8; compare each incremental step
+// with an independent token-count oracle. Fresh session for each prompt.
+uint64_t exhaustive(){
+  uint64_t checked=0;
+  unsigned limit=1;
+  for(int length=1;length<=max_tokens;++length){
+    limit*=vocabulary;
+    for(unsigned code=0;code<limit;++code){
+      uint64_t h=0;check(atto_fixture_open(44,&h)==0);
+      unsigned digits=code;int counts[vocabulary]={};
+      for(int pos=0;pos<length;++pos){
+        const int token=digits%vocabulary;digits/=vocabulary;++counts[token];
+        const int scores[vocabulary]={4*counts[0]-2*counts[2],4*counts[1]-2*counts[2],2*counts[2]-2*counts[0]-2*counts[1]};
+        const int expected=scores[0]>=scores[1]&&scores[0]>=scores[2]?0:scores[1]>=scores[2]?1:2;
+        int actual=-1;check(atto_fixture_step(44,h,token,&actual)==0&&actual==expected);
+        ++checked;
+      }
+      check(atto_fixture_close(44,h)==0);
+    }
+  }
+  return checked;
+}
 int main(){
   uint64_t a=0,b=0,c=999;int next=-1;
   check(atto_fixture_open(0,&c)==1&&c==999);
@@ -75,5 +97,6 @@ int main(){
   check(atto_fixture_step(11,c,2,&next)==0&&next==2); // clean context
   check(atto_fixture_step(22,b,0,&next)==0&&next==1); // other context retained
   check(atto_fixture_close(11,c)==0&&atto_fixture_close(22,b)==0);
-  std::cout<<"ATTO_TINY_CPU_HOST_PASS\n";
+  const auto checked=exhaustive();check(checked==73812);
+  std::cout<<"ATTO_TINY_CPU_HOST_PASS "<<checked<<"\n";
 }
