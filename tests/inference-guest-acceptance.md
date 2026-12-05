@@ -71,3 +71,20 @@ All compiler tracks must independently implement and execute these guest/adapter
 | P12 | Failed/asynchronous wipe or uncertain device outcome | Remain charged and quarantined; retry/reconcile without pretending success |
 
 Target matrix: LLVM, Rust, Forge, Cranelift (native ABI); Java/GraalVM, .NET (AOT/lifetime adapter); Wasm, JS (worker/WebGPU completion); HDL, realtime (explicit capability profile, no unsupported GPU claim). Record exact compiler and runtime SHAs, executed guest traces, actual device or CPU adapter identity, and pass/fail/unsupported/not-executed per scenario. These requirements are not a compiler capability declaration. Multi-page sharing, actual cache erasure, restart reconciliation, fair batching, liveness, FFI lifetime and authenticated capabilities remain outside the bounded model.
+
+## Shared KV-page ownership and eviction (bounded host model)
+
+Run `node tests/inference-kv-page-model.mjs`. The bounded state machine uses two actors, two physical pages and one explicitly authorized immutable shared prefix, with separate logical mappings and physical device pins. It explored **996 states, 33,864 transitions, 5,462 state changes, 72 successful copy-on-write cases and 744 capacity-blocked copy-on-write cases**. All seven named fault variants were detected. A failed allocation never changes the original mapping. No sharing of private context is permitted. Sharing-domain membership, completion and wipe success are trusted abstract inputs, not implemented authentication or device evidence.
+
+| ID | Required native guest/adapter observation |
+| --- | --- |
+| K01 | Both actors reference one authorized immutable prefix page; reference count equals two, physical allocation equals one. |
+| K02 | Copy-on-write with spare capacity gives the caller a private page while leaving the original prefix and other actor's mappings intact. |
+| K03 | Copy-on-write without capacity returns a bounded error and leaves both original mappings and accounting intact. |
+| K04 | Private pages cannot be attached by the other actor; same prefix text alone is not sharing authorization. |
+| K05 | Logical detach and cancellation retain outstanding physical device pins until verified completion. |
+| K06 | Eviction with logical references or physical pins is rejected atomically. |
+| K07 | Evicted pages remain charged/unavailable in quarantine until successful wipe; failed or unknown wipe does not admit reuse. |
+| K08 | Every page reference/pin count reconciles against actual session mappings and physical operation lifetimes. |
+
+These cases supplement P01–P12 and I01–I18 on all ten compiler targets. Require actual guest and adapter execution with versioned model identity, tenant sharing policy, capacity and device receipts. No production GPU allocator, real KV memory measurement, restart recovery, multi-domain sharing, ABA protection in the page model, or scheduler liveness is proven. The previous physical-lifetime model separately bounds two actor incarnations, and integration must refine both models jointly. The independent C++ oracle (blob cdd0fa69c07e33fa2a96df97898705df337026c2) was executed locally at Clang 17 -O1 with ASan/UBSan and GCC 14.2 -O2, both with -Wall -Wextra -Werror, yielding exactly 731 71638 2498 152. This is host-only evidence.
