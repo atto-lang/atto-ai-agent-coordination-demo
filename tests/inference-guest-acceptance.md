@@ -42,3 +42,9 @@ It only checks source-structure and fixed guard text. Real native positive and n
 
 
 **2026-10-29 audit:** the four read APIs now take `tenant`, `model`, and `exact_revision` and return `Result<int,String>`. This is a scope equality check, not identity authentication; do not claim it prevents impersonation. `release_verified` still accepts externally asserted confirmation and is a privileged adapter-only protocol, not a validated signature or safe public method. See PR #12 `docs/AI_ML_SECURITY_AUDIT_20261029.md` for P0 blockers.
+
+## Bounded executable reference (host only)
+
+Run `node tests/inference-reservation-model.mjs` independently of the structural source checks. The finite-state reference explores all reachable states with 3 request identities, 2 simultaneous reservations and 3 capacity units, under atomic turns and no restart. It checks rejection atomicity, capacity/count/generation conservation, tombstone uniqueness, terminal draining and unrelated-reservation preservation. Scope, generation match and physical-completion evidence are abstract inputs; the model does not authenticate a caller or simulate actual GPU memory. Logical cancellation does not refund a physical reservation. Seven single-fault variants must each fail the checker (stale generation, over-capacity, duplicate identity, unverified release, wrong ticket, double refund and premature drain refund).
+
+Local host-model result: 1,310 states, 214,840 transitions, 2,044 accepted transitions; 7/7 mutants rejected. This is neither executed Atto guest behavior nor a proof for unbounded identities or a production inference engine. Native guest I01–I18, exact-head compiler qualification and engine-side physical lifetime/cancellation refinement remain required. The reference command is portable across all compiler tracks but does not certify any of them.
