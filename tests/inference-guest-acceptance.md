@@ -48,3 +48,26 @@ It only checks source-structure and fixed guard text. Real native positive and n
 Run `node tests/inference-reservation-model.mjs` independently of the structural source checks. The finite-state reference explores all reachable states with 3 request identities, 2 simultaneous reservations and 3 capacity units, under atomic turns and no restart. It checks rejection atomicity, capacity/count/generation conservation, tombstone uniqueness, terminal draining and unrelated-reservation preservation. Scope, generation match and physical-completion evidence are abstract inputs; the model does not authenticate a caller or simulate actual GPU memory. Logical cancellation does not refund a physical reservation. Seven single-fault variants must each fail the checker (stale generation, over-capacity, duplicate identity, unverified release, wrong ticket, double refund and premature drain refund).
 
 Local host-model result: 1,310 states, 214,840 transitions, 2,044 accepted transitions; 7/7 mutants rejected. This is neither executed Atto guest behavior nor a proof for unbounded identities or a production inference engine. Native guest I01–I18, exact-head compiler qualification and engine-side physical lifetime/cancellation refinement remain required. The reference command is portable across all compiler tracks but does not certify any of them.
+
+## Physical-lifetime refinement acceptance (host model executed; native pending)
+
+Run `node tests/inference-physical-lifetime-model.mjs`. Bounded scope: two actor slots, two incarnations each, one shared model and one page per live slot. The model explores 731 reachable states, 71,638 transitions, 2,498 state-changing transitions and 152 authorized visible reads; seven deliberately faulty variants are rejected. Actor identity, device completion and wipe completion are abstract trusted inputs, not implemented authentication, real device events or measured erasure.
+
+All compiler tracks must independently implement and execute these guest/adapter scenarios. The fixture IDs are shared; unsupported device features must be reported explicitly, not skipped as passed.
+
+| ID | Scenario | Required observation |
+| --- | --- | --- |
+| P01 | Two actors open sessions against one immutable model | Two distinct contexts; one shared model allocation |
+| P02 | Start A, request cancellation while device is running | Physical allocation remains charged; no result publication |
+| P03 | Deliver device completion after cancellation | Device pin retires; cancelled result is never visible |
+| P04 | Attempt to wipe while a device pin is live | Rejected; device and allocation unchanged |
+| P05 | Attempt to return a dirty page before wipe completion | Rejected; page remains charged |
+| P06 | Wipe, release and reopen a slot | Fresh incarnation; no old context visible |
+| P07 | Send an old incarnation completion after reopening | Rejected; new context and reservation unchanged |
+| P08 | Actor B attempts read/publish/release of actor A's session | Rejected at authenticated capability boundary; neither context changed |
+| P09 | Retire model while sessions remain | No new sessions; model stays allocated |
+| P10 | Attempt unload with a live session | Rejected; no freed weights referenced by work |
+| P11 | Complete and release last session, then unload | No live pins; one model retirement |
+| P12 | Failed/asynchronous wipe or uncertain device outcome | Remain charged and quarantined; retry/reconcile without pretending success |
+
+Target matrix: LLVM, Rust, Forge, Cranelift (native ABI); Java/GraalVM, .NET (AOT/lifetime adapter); Wasm, JS (worker/WebGPU completion); HDL, realtime (explicit capability profile, no unsupported GPU claim). Record exact compiler and runtime SHAs, executed guest traces, actual device or CPU adapter identity, and pass/fail/unsupported/not-executed per scenario. These requirements are not a compiler capability declaration. Multi-page sharing, actual cache erasure, restart reconciliation, fair batching, liveness, FFI lifetime and authenticated capabilities remain outside the bounded model.
