@@ -10,7 +10,7 @@ permissions:
 jobs:
   budget:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,7 +22,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_workflow_budget_test.cpp)" = cba2d0b5ffdc065c6f379f19fbd6943512421f00
+          test "$(git hash-object tests/native_workflow_budget_test.cpp)" = 20948959502a62981036165904667bba86c68e9a
+          test "$(git hash-object tests/native_sqlite_test.cpp)" = 5823e9d596d9ad1fbf080243c54fcfbcd4b78eea
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev
           for opt in 0 2; do
@@ -30,6 +31,8 @@ jobs:
             timeout 60s "$RUNNER_TEMP/budget" | tee "$RUNNER_TEMP/budget.log"
             grep -Fx 'NATIVE_WORKFLOW_BUDGET_PASS cases=3' "$RUNNER_TEMP/budget.log"
             grep -Fx 'NATIVE_WORKFLOW_BUDGET_ATOMICITY_PASS rollback_boundaries=6 races=32' "$RUNNER_TEMP/budget.log"
-            g++ -std=c++17 -O"$opt" -pthread -Inative native/workflow_sqlite.cpp tests/native_sqlite_test.cpp -lsqlite3 -o "$RUNNER_TEMP/legacy"
-            timeout 60s "$RUNNER_TEMP/legacy"
+            grep -Fx 'NATIVE_WORKFLOW_BUDGET_CONSOLIDATED_PASS cases=5 rollback_boundaries=6 process_races=32 thread_races=64' "$RUNNER_TEMP/budget.log"
+            g++ -std=c++17 -O"$opt" -Wall -Wextra -Werror -pthread -Inative native/workflow_sqlite.cpp tests/native_sqlite_test.cpp -lsqlite3 -o "$RUNNER_TEMP/legacy"
+            timeout 60s "$RUNNER_TEMP/legacy" | tee "$RUNNER_TEMP/legacy.log"
+            grep -Fx 'NATIVE_SQLITE_RESULT passed=true cases=9 scope=host-C++-SQLite-not-Oreslang-guest' "$RUNNER_TEMP/legacy.log"
           done

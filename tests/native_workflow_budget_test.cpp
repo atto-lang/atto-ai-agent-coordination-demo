@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <limits>
+#include <thread>
+#include <atomic>
 #define CHECK(x) do { if(!(x)) throw std::runtime_error("failed: " #x); } while(0)
 static const char *rev="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char *digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -180,10 +182,58 @@ static void competing_refund(){
  f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
  CHECK(f.settle("a","not_applied","ra")==WF_FENCED);
 }
+// Real adapter, two independent SQLite connections and one immutable epoch/version.
+// Each round deliberately races two distinct budget admissions, then retries the
+// losing caller with a fresh version. No receipt callback or database is forged.
+static void competing_admissions(){
+ for(int round=0;round<32;round++){
+  Fixture f(5);Ctx other_ctx;other_ctx.amount="3";f.c.amount="3";
+  wf_store *other=nullptr;CHECK(wf_open(f.dir.c_str(),auth,verify,&other_ctx,&other)==WF_OK);
+  std::atomic<int> ready{0};int rc1=-1,rc2=-1;int64_t n1=-1,n2=-1;
+  const auto epoch=f.e,version=f.v;
+  auto gate=[&]{ready.fetch_add(1);while(ready.load()!=2)std::this_thread::yield();};
+  std::thread a([&]{gate();rc1=wf_accept_budgeted_step(f.s,"tenant","run",rev,epoch,version,"a","ma","ka",digest,3,&n1);});
+  std::thread b([&]{gate();rc2=wf_accept_budgeted_step(other,"tenant","run",rev,epoch,version,"b","mb","kb",digest,3,&n2);});
+  a.join();b.join();
+  CHECK((rc1==WF_OK&&rc2==WF_FENCED&&n1==version+1)||(rc2==WF_OK&&rc1==WF_FENCED&&n2==version+1));
+  f.v=version+1;f.snapshot(5,2,3,0);
+  const char *step=rc1==WF_OK?"b":"a",*msg=rc1==WF_OK?"mb":"ma",*key=rc1==WF_OK?"kb":"ka";
+  int64_t retry=-1;
+  CHECK(wf_accept_budgeted_step(other,"tenant","run",rev,epoch,f.v,step,msg,key,digest,3,&retry)==WF_BUDGET_EXHAUSTED);
+  f.snapshot(5,2,3,0);wf_close(other);f.reopen();f.snapshot(5,2,3,0);
+ }
+ std::cout<<"NATIVE_BUDGET_COMPETING_ADMISSIONS_PASS rounds=32\n";
+}
+// Settlement and a fresh reservation race at the same version. If the reserve
+// observes an exhausted budget first it may be denied; retry after refund must
+// succeed. If refund wins, stale reserve must be fenced and likewise retry.
+static void refund_admission_race(){
+ for(int round=0;round<32;round++){
+  Fixture f(5);CHECK(f.reserve("a","ma","ka",5)==WF_OK);CHECK(f.claim("a","ka")==WF_OK);
+  Ctx other_ctx;other_ctx.amount="5";wf_store *other=nullptr;
+  CHECK(wf_open(f.dir.c_str(),auth,verify,&other_ctx,&other)==WF_OK);
+  const auto epoch=f.e,version=f.v;
+  std::atomic<int> ready{0};int rr=-1,ar=-1;int64_t rn=-1,an=-1;
+  auto gate=[&]{ready.fetch_add(1);while(ready.load()!=2)std::this_thread::yield();};
+  std::thread a([&]{gate();rr=wf_reconcile(f.s,"tenant","run",rev,epoch,version,"a","not_applied","ra",&rn);});
+  std::thread b([&]{gate();ar=wf_accept_budgeted_step(other,"tenant","run",rev,epoch,version,"b","mb","kb",digest,5,&an);});
+  a.join();b.join();
+  CHECK(rr==WF_OK&&rn==version+1);
+  CHECK(ar==WF_FENCED||ar==WF_BUDGET_EXHAUSTED);
+  f.v=rn;f.snapshot(5,5,0,0);
+  CHECK(wf_accept_budgeted_step(other,"tenant","run",rev,epoch,f.v,"b","mb","kb",digest,5,&an)==WF_OK);
+  CHECK(an==f.v+1);f.v=an;f.snapshot(5,0,5,0);
+  CHECK(f.settle("a","not_applied","ra")==WF_FENCED);
+  f.snapshot(5,0,5,0);wf_close(other);f.reopen();f.snapshot(5,0,5,0);
+ }
+ std::cout<<"NATIVE_BUDGET_REFUND_ADMISSION_RACE_PASS rounds=32\n";
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
  std::cout<<"NATIVE_WORKFLOW_BUDGET_ATOMICITY_PASS rollback_boundaries=6 races=32\n";
+ competing_admissions();refund_admission_race();
+ std::cout<<"NATIVE_WORKFLOW_BUDGET_CONSOLIDATED_PASS cases=5 rollback_boundaries=6 process_races=32 thread_races=64\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
