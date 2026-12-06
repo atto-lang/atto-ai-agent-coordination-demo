@@ -12,11 +12,11 @@ static class BudgetHandoff {
                 "set_budget"=>phase=="claim"&&c.Outcome=="5",
                 "accept_budgeted_step"=>phase=="claim"&&c.Outcome=="3"&&c.Step=="a"&&c.Message=="ma"&&c.Key=="ka"&&c.Digest==D,
                 "claim_dispatch"=>phase=="claim"&&c.Step=="a"&&c.Key=="ka"&&c.Digest==D,
-                "reconcile"=>phase=="settle"&&c.Step=="a",
+                "reconcile"=>(phase=="settle"||phase=="race")&&c.Step=="a",
                 _=>false
             };
         }
-        public bool Verify(Call r)=>phase=="settle"&&r.Tenant==T&&r.Run==R&&r.Revision==V&&r.Step=="a"&&r.Key=="ka"&&r.Digest==D&&r.Outcome==outcome&&r.Receipt=="receipt-a";
+        public bool Verify(Call r)=>(phase=="settle"||phase=="race")&&r.Tenant==T&&r.Run==R&&r.Revision==V&&r.Step=="a"&&r.Key=="ka"&&r.Digest==D&&r.Outcome==outcome&&r.Receipt=="receipt-a";
     }
     static void Require(bool b){if(!b)throw new Exception("handoff invariant");}
     static void Expect(int status,Action f){try{f();throw new Exception("expected denial");}catch(Failure e){Require(e.Status==status);}}
@@ -32,9 +32,14 @@ static class BudgetHandoff {
             Console.WriteLine($"CLAIMED {l.Epoch} {v}");Console.Out.Flush();
             Thread.Sleep(60000);throw new Exception("expected supervisor kill");
         }
-        if(phase=="settle"){
+        if((phase=="settle"||phase=="race")){
             long epoch=long.Parse(a[3]),version=long.Parse(a[4]);Snapshot(s,2,3,0);
-            var l=s.Activate(T,R,V,epoch);Require(l.Epoch==epoch+1);
+            bool race=phase=="race";
+            if(race){Console.WriteLine("READY");Console.Out.Flush();Require(Console.ReadLine()=="GO");}
+            (long Epoch,long Version) l;
+            try{l=s.Activate(T,R,V,epoch);}
+            catch(Failure e) when(race&&e.Status==Fenced){Console.WriteLine("RACE_FENCED");return;}
+            Require(l.Epoch==epoch+1);
             Expect(Unauthorized,()=>s.Claim(T,R,V,l.Epoch,l.Version,"a","ka",D));
             Expect(Fenced,()=>s.Reconcile(T,R,V,epoch,version,"a",outcome,"receipt-a"));
             Expect(Unauthorized,()=>s.Reconcile(T,R,V,l.Epoch,l.Version,"a",outcome,"wrong-receipt"));
