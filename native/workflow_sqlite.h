@@ -44,6 +44,11 @@ int wf_accept_budgeted_step(wf_store *, const char *tenant, const char *run,
   int64_t cost, int64_t *new_version);
 int wf_inspect_budget(wf_store *, const char *tenant, const char *run, const char *revision,
   int64_t *capacity, int64_t *free, int64_t *held, int64_t *spent);
+// Local pre-dispatch cancellation of a budgeted step; retains terminal identity.
+// No provider receipt is implied. Claimed/uncertain effects cannot be cancelled.
+int wf_cancel_prepared_budgeted_step(wf_store *, const char *tenant, const char *run,
+  const char *revision,int64_t epoch,int64_t version,const char *step,
+  const char *effect_key,const char *digest,int64_t *new_version);
 int wf_claim_dispatch(wf_store *, const char *tenant, const char *run,
   const char *revision, int64_t epoch, int64_t version,
   const char *step, const char *effect_key, const char *digest,
