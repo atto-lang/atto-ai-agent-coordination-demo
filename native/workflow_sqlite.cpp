@@ -171,9 +171,9 @@ int wf_activate(wf_store *s,const char *t,const char *r,const char *rev,
   int a=auth(s,"activate",t,r,rev,expected,0);if(a)return a;
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
-  auto p=prepare(s,"UPDATE workflow SET epoch=epoch+1,version=version+1 WHERE tenant=? AND run=? AND revision=? AND epoch=? AND epoch<? AND phase='running'");
+  auto p=prepare(s,"UPDATE workflow SET epoch=epoch+1,version=version+1 WHERE tenant=? AND run=? AND revision=? AND epoch=? AND epoch<? AND typeof(version)='integer' AND version>=0 AND version<? AND phase='running'");
   if(!p)return WF_STORAGE_ERROR;
-  bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,rev);bind(p.get(),4,expected);bind(p.get(),5,limit);
+  bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,rev);bind(p.get(),4,expected);bind(p.get(),5,limit);bind(p.get(),6,limit);
   if(step_done(p.get()))return WF_STORAGE_ERROR;
   if(sqlite3_changes(s->db)!=1)return WF_FENCED;
   p.reset();
