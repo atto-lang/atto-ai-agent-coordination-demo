@@ -39,11 +39,18 @@ int wf_accept_step(wf_store *, const char *tenant, const char *run,
 int wf_set_budget(wf_store *, const char *tenant, const char *run, const char *revision,
   int64_t epoch, int64_t version, int64_t capacity, int64_t *new_version);
 // Fixed one-way delegation to a fresh activated child budget in the same tenant.
-// No reclaim/reparenting. Parent held includes immutable direct child allocations.
+// No reparenting. Parent held includes active direct child allocations.
 // Authorization action delegate_budget maps step=child, digest=child revision,
 // message_id=child epoch, outcome=amount, receipt=child version (canonical decimal).
 // Trusted policy must authorize the complete tuple; no external receipt implied.
 int wf_delegate_budget(wf_store *, const char *tenant, const char *parent,
+  const char *parent_revision,int64_t parent_epoch,int64_t parent_version,
+  const char *child,const char *child_revision,int64_t child_epoch,int64_t child_version,
+  int64_t amount,int64_t *next_parent_version,int64_t *next_child_version);
+// Retire a fully unspent, drained child allocation. Same authorization tuple
+// as delegate_budget, distinct action. Child becomes terminal, current capacity
+// zero; historical allocation survives in its immutable edge. No partial reclaim.
+int wf_retire_unused_budget(wf_store *, const char *tenant, const char *parent,
   const char *parent_revision,int64_t parent_epoch,int64_t parent_version,
   const char *child,const char *child_revision,int64_t child_epoch,int64_t child_version,
   int64_t amount,int64_t *next_parent_version,int64_t *next_child_version);
