@@ -21,11 +21,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_budget_crash_reference.cpp)" = 732d1a6e476001fdad358d38af1f6511ac38872a
+          test "$(git hash-object tests/native_budget_crash_reference.cpp)" = c21ea1c17f3db255e4656f85835717a88431fbb8
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev
           for opt in 0 2; do
-            g++ -std=c++17 -O"$opt" -Wall -Wextra tests/native_budget_crash_reference.cpp -lsqlite3 -o "$RUNNER_TEMP/ledger"
+            g++ -std=c++17 -O"$opt" -Wall -Wextra -Werror tests/native_budget_crash_reference.cpp -lsqlite3 -o "$RUNNER_TEMP/ledger"
             timeout 90s "$RUNNER_TEMP/ledger" | tee "$RUNNER_TEMP/ledger.log"
             grep -Fx 'DURABLE_BUDGET_REFERENCE_PASS crash_boundaries=4 replay_fencing=pass races=32' "$RUNNER_TEMP/ledger.log"
           done
