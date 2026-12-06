@@ -89,6 +89,22 @@ int fenced(wf_store *s,const char *t,const char *r,const char *rev,
       strcmp((const char*)sqlite3_column_text(p.get(),2),"running")==0)
     ? WF_OK : WF_FENCED;
 }
+// Caller holds BEGIN IMMEDIATE and has checked the exact run/epoch/version.
+// Reserve two mutations for each prepared effect, one for each uncertain
+// effect, and one terminal bookkeeping slot. Never multiply an unchecked
+// database count. extra is the additional headroom required by this action.
+int drain_headroom(wf_store *s,const char *t,const char *r,int64_t version,int64_t extra) {
+  if(version<0 || version>=limit || extra<0 || extra>limit-version-1)return WF_FENCED;
+  auto p=prepare(s,"SELECT COUNT(CASE WHEN state='prepared' THEN 1 END),COUNT(CASE WHEN state='in_doubt' THEN 1 END) FROM effects WHERE tenant=? AND run=?");
+  if(!p)return WF_STORAGE_ERROR;
+  bind(p.get(),1,t);bind(p.get(),2,r);
+  if(sqlite3_step(p.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  const int64_t prepared=sqlite3_column_int64(p.get(),0),uncertain=sqlite3_column_int64(p.get(),1);
+  const int64_t room=limit-version-1-extra;
+  if(prepared<0 || uncertain<0)return WF_STORAGE_ERROR;
+  if(prepared>room/2 || uncertain>room-2*prepared)return WF_FENCED;
+  return WF_OK;
+}
 int bump(wf_store *s,const char *t,const char *r) {
   auto p=prepare(s,"UPDATE workflow SET version=version+1 WHERE tenant=? AND run=?");
   if(!p)return WF_STORAGE_ERROR;
@@ -184,7 +200,9 @@ int wf_activate(wf_store *s,const char *t,const char *r,const char *rev,
   bind(q.get(),1,t);bind(q.get(),2,r);
   if(sqlite3_step(q.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
   int64_t e=sqlite3_column_int64(q.get(),0),v=sqlite3_column_int64(q.get(),1);
-  q.reset();if(!tx.commit())return WF_STORAGE_ERROR;
+  q.reset();
+  int room=drain_headroom(s,t,r,v,0);if(room)return room;
+  if(!tx.commit())return WF_STORAGE_ERROR;
   *epoch=e;*version=v;return WF_OK;
 }
 int wf_set_budget(wf_store *s,const char *t,const char *r,const char *rev,
@@ -195,6 +213,7 @@ int wf_set_budget(wf_store *s,const char *t,const char *r,const char *rev,
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
   int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
+  int room=drain_headroom(s,t,r,version,1);if(room)return room;
   auto p=prepare(s,"INSERT INTO budget(tenant,run,capacity,free) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM effects WHERE tenant=? AND run=?)");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,capacity);bind(p.get(),4,capacity);bind(p.get(),5,t);bind(p.get(),6,r);
@@ -215,6 +234,9 @@ static int accept_impl(wf_store *s,const char *t,const char *r,const char *rev,
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
   int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
+  // Admission costs one version, adds two drain operations, and leaves one
+  // spare activation. Further activations may use only surplus headroom.
+  int room=drain_headroom(s,t,r,version,4);if(room)return room;
   auto budget=prepare(s,"SELECT free FROM budget WHERE tenant=? AND run=?");
   if(!budget)return WF_STORAGE_ERROR;
   bind(budget.get(),1,t);bind(budget.get(),2,r);

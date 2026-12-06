@@ -28,6 +28,10 @@ int wf_open(const char *directory, wf_authorize_fn authorize,
             wf_verify_receipt_fn verify, void *context, wf_store **out);
 void wf_close(wf_store *store);
 int wf_create_run(wf_store *, const char *tenant, const char *run, const char *revision);
+// Discretionary mutations may return WF_FENCED when version headroom is
+// reserved for existing effects. Admission leaves one spare activation;
+// additional activations are bounded by remaining surplus. No retry/rotation
+// or provider-progress guarantee. Legacy overcommitted rows are not repaired.
 int wf_activate(wf_store *, const char *tenant, const char *run,
   const char *revision, int64_t expected_epoch,
   int64_t *new_epoch, int64_t *new_version);
