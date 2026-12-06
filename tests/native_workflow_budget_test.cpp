@@ -254,6 +254,35 @@ static void drain_headroom_index_plan(){
  f.reopen();CHECK(plan());f.snapshot(5,5,0,0);
  std::cout<<"NATIVE_DRAIN_HEADROOM_INDEX_PASS covering=1 upgrade=1\n";
 }
+
+static void recovery_ledger_persists_and_migrates(){
+ Fixture f(8);
+ auto ledger=[&](int64_t p,int64_t u,int64_t g,int64_t v,int64_t terminal){
+  sqlite3* db=nullptr;sqlite3_stmt* q=nullptr;
+  CHECK(sqlite3_open_v2((f.dir+"/workflow-native.sqlite").c_str(),&db,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+  CHECK(sqlite3_prepare_v2(db,"SELECT prepared_count,uncertain_count,generation,version,terminal_credits FROM recovery_ledger WHERE tenant='tenant' AND run='run'",-1,&q,nullptr)==SQLITE_OK);
+  CHECK(sqlite3_step(q)==SQLITE_ROW);
+  CHECK(sqlite3_column_int64(q,0)==p&&sqlite3_column_int64(q,1)==u&&sqlite3_column_int64(q,2)==g&&sqlite3_column_int64(q,3)==v&&sqlite3_column_int64(q,4)==terminal);
+  CHECK(sqlite3_step(q)==SQLITE_DONE);sqlite3_finalize(q);sqlite3_close(db);
+ };
+ ledger(0,0,f.e,f.v,1);
+ CHECK(f.reserve("a","ma","ka",2)==WF_OK);ledger(1,0,f.e,f.v,1);
+ CHECK(f.claim("a","ka")==WF_OK);ledger(0,1,f.e,f.v,1);
+ f.reopen();ledger(0,1,f.e,f.v,1);
+ CHECK(f.settle("a","not_applied","ra")==WF_OK);ledger(0,0,f.e,f.v,1);
+ // Drop the ledger and its triggers to emulate a pre-ledger database. Opening
+ // must backfill exact counters from durable effect states in one schema pass.
+ inject(f,"DROP TRIGGER recovery_ledger_workflow_insert; DROP TRIGGER recovery_ledger_workflow_update; DROP TRIGGER recovery_ledger_effect_insert; DROP TRIGGER recovery_ledger_effect_update; DROP TRIGGER recovery_ledger_effect_delete; DROP TABLE recovery_ledger;");
+ f.reopen();ledger(0,0,f.e,f.v,1);
+ CHECK(f.reserve("b","mb","kb",2)==WF_OK);CHECK(f.claim("b","kb")==WF_OK);
+ f.reopen();ledger(0,1,f.e,f.v,1);
+ // Detect unauthorized/torn ledger edits and fail closed without advancing.
+ inject(f,"UPDATE recovery_ledger SET generation=generation+1 WHERE tenant='tenant' AND run='run'");
+ int64_t before=f.v,out=-77;
+ CHECK(wf_accept_step(f.s,"tenant","run",rev,f.e,f.v,"c","mc","kc",digest,&out)==WF_STORAGE_ERROR);
+ CHECK(out==-77&&f.v==before);
+ std::cout<<"NATIVE_PERSISTENT_RECOVERY_LEDGER_PASS transitions=5 migration=1 tamper_denied=1\n";
+}
 static void admission_rollback(){
  const char* triggers[]={
   "CREATE TRIGGER test_abort BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'test fault'); END",
@@ -376,7 +405,7 @@ static void refund_admission_race(){
  std::cout<<"NATIVE_BUDGET_REFUND_ADMISSION_RACE_PASS rounds=32\n";
 }
 int main(){try{
- lifecycle();maximum();kill_after_claim();activation_version_bounds();counter_storage_classes();drain_headroom_bounds();drain_headroom_index_plan();
+ lifecycle();maximum();kill_after_claim();activation_version_bounds();counter_storage_classes();drain_headroom_bounds();drain_headroom_index_plan();recovery_ledger_persists_and_migrates();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
