@@ -286,6 +286,16 @@ static void recovery_ledger_persists_and_migrates(){
   Fixture done(3);CHECK(done.reserve("a","ma","ka",1)==WF_OK);
   CHECK(done.claim("a","ka")==WF_OK);CHECK(done.settle("a","committed","rb")==WF_OK);
   int64_t result=-77;
+  inject(done,"UPDATE recovery_ledger SET terminal_credits=0");
+  CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_STORAGE_ERROR);
+  CHECK(result==-77);
+  inject(done,"UPDATE recovery_ledger SET terminal_credits=1");
+  inject(done,"DROP TRIGGER recovery_ledger_workflow_update");
+  CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_STORAGE_ERROR);
+  CHECK(result==-77);
+  // Recreate the production trigger and retry; failed finishes above rolled
+  // back workflow.phase/version and did not consume the terminal slot.
+  inject(done,"CREATE TRIGGER recovery_ledger_workflow_update AFTER UPDATE OF epoch,version,phase ON workflow BEGIN UPDATE recovery_ledger SET generation=NEW.epoch,version=NEW.version,terminal_credits=CASE WHEN NEW.phase='finished' AND OLD.phase<>'finished' THEN 0 ELSE terminal_credits END WHERE tenant=NEW.tenant AND run=NEW.run; END");
   CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_OK);
   done.v=result;ledger(done,0,0,done.e,done.v,0);
   done.reopen();ledger(done,0,0,done.e,done.v,0);

@@ -416,10 +416,31 @@ int wf_finish(wf_store *s,const char *t,const char *r,const char *rev,
   if(sqlite3_step(c.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
   int64_t all=sqlite3_column_int64(c.get(),0),done=sqlite3_column_int64(c.get(),1);
   c.reset();if(all<=0 || all!=done)return WF_FENCED;
+  auto ledger=prepare(s,"SELECT prepared_count,uncertain_count,terminal_credits,generation,version FROM recovery_ledger WHERE tenant=? AND run=?");
+  if(!ledger)return WF_STORAGE_ERROR;
+  bind(ledger.get(),1,t);bind(ledger.get(),2,r);
+  if(sqlite3_step(ledger.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  for(int i=0;i<5;i++)if(sqlite3_column_type(ledger.get(),i)!=SQLITE_INTEGER)return WF_STORAGE_ERROR;
+  if(sqlite3_column_int64(ledger.get(),0)!=0 || sqlite3_column_int64(ledger.get(),1)!=0 ||
+     sqlite3_column_int64(ledger.get(),2)!=1 || sqlite3_column_int64(ledger.get(),3)!=epoch ||
+     sqlite3_column_int64(ledger.get(),4)!=version)return WF_STORAGE_ERROR;
+  ledger.reset();
   auto p=prepare(s,"UPDATE workflow SET phase='finished',version=version+1 WHERE tenant=? AND run=?");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);if(step_done(p.get()))return WF_STORAGE_ERROR;
-  p.reset();if(!tx.commit())return WF_STORAGE_ERROR;
+  p.reset();
+  // Verify the trigger consumed the terminal credit and mirrored the final
+  // version before committing. Missing/damaged triggers fail closed.
+  auto verify_ledger=prepare(s,"SELECT prepared_count,uncertain_count,terminal_credits,generation,version FROM recovery_ledger WHERE tenant=? AND run=?");
+  if(!verify_ledger)return WF_STORAGE_ERROR;
+  bind(verify_ledger.get(),1,t);bind(verify_ledger.get(),2,r);
+  if(sqlite3_step(verify_ledger.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  for(int i=0;i<5;i++)if(sqlite3_column_type(verify_ledger.get(),i)!=SQLITE_INTEGER)return WF_STORAGE_ERROR;
+  if(sqlite3_column_int64(verify_ledger.get(),0)!=0 || sqlite3_column_int64(verify_ledger.get(),1)!=0 ||
+     sqlite3_column_int64(verify_ledger.get(),2)!=0 || sqlite3_column_int64(verify_ledger.get(),3)!=epoch ||
+     sqlite3_column_int64(verify_ledger.get(),4)!=version+1)return WF_STORAGE_ERROR;
+  verify_ledger.reset();
+  if(!tx.commit())return WF_STORAGE_ERROR;
   *new_version=version+1;return WF_OK;
 }
 int wf_inspect_budget(wf_store *s,const char *t,const char *r,const char *rev,
