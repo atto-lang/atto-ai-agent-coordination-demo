@@ -226,6 +226,34 @@ static void drain_headroom_bounds(){
  }
  std::cout<<"NATIVE_DRAIN_HEADROOM_PASS cases=4\n";
 }
+
+static void drain_headroom_index_plan(){
+ Fixture f(5);
+ auto plan=[&](){
+  sqlite3* db=nullptr;sqlite3_stmt* stmt=nullptr;
+  const auto path=f.dir+"/workflow-native.sqlite";
+  CHECK(sqlite3_open_v2(path.c_str(),&db,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+  const char* sql="EXPLAIN QUERY PLAN SELECT COUNT(CASE WHEN state='prepared' THEN 1 END),COUNT(CASE WHEN state='in_doubt' THEN 1 END) FROM effects WHERE tenant=? AND run=? AND state IN ('prepared','in_doubt')";
+  CHECK(sqlite3_prepare_v2(db,sql,-1,&stmt,nullptr)==SQLITE_OK);
+  CHECK(sqlite3_bind_text(stmt,1,"tenant",-1,SQLITE_STATIC)==SQLITE_OK);
+  CHECK(sqlite3_bind_text(stmt,2,"run",-1,SQLITE_STATIC)==SQLITE_OK);
+  bool used=false;int rc;
+  while((rc=sqlite3_step(stmt))==SQLITE_ROW){
+   const auto* detail=sqlite3_column_text(stmt,3);
+   if(detail){
+    const std::string value(reinterpret_cast<const char*>(detail));
+    if(value.find("effects_drain_state_idx")!=std::string::npos&&value.find("COVERING INDEX")!=std::string::npos)used=true;
+   }
+  }
+  CHECK(rc==SQLITE_DONE);CHECK(sqlite3_finalize(stmt)==SQLITE_OK);CHECK(sqlite3_close(db)==SQLITE_OK);
+  return used;
+ };
+ CHECK(plan());
+ inject(f,"DROP INDEX effects_drain_state_idx");
+ CHECK(!plan());
+ f.reopen();CHECK(plan());f.snapshot(5,5,0,0);
+ std::cout<<"NATIVE_DRAIN_HEADROOM_INDEX_PASS covering=1 upgrade=1\n";
+}
 static void admission_rollback(){
  const char* triggers[]={
   "CREATE TRIGGER test_abort BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'test fault'); END",
