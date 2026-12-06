@@ -1,7 +1,7 @@
 # Trusted test harness; independent processes, one private local database per case.
 import os, pathlib, re, selectors, signal, subprocess, sys, tempfile
 
-def race_recover(java,net,directory,outcome,lease):
+def race_recover(java,net,directory,outcome,lease,ordered=None):
     children=[]
     try:
         for cmd in (java,net):
@@ -12,13 +12,23 @@ def race_recover(java,net,directory,outcome,lease):
                 sel.register(child.stdout,selectors.EVENT_READ)
                 if not sel.select(30): raise AssertionError("race readiness timeout")
                 if child.stdout.readline().strip()!="READY": raise AssertionError("not ready")
-        for child in children:
-            child.stdin.write("GO\n");child.stdin.flush()
-        results=[]
-        for child in children:
-            output,_=child.communicate(timeout=30)
-            if child.returncode!=0: raise AssertionError("race process failed")
-            results.append(output.strip())
+        results=[None,None]
+        def release(index):
+            children[index].stdin.write("GO\n");children[index].stdin.flush()
+        def collect(index):
+            output,_=children[index].communicate(timeout=30)
+            if children[index].returncode!=0: raise AssertionError("recovery process failed")
+            results[index]=output.strip()
+        if ordered is None:
+            for index in (0,1): release(index)
+            for index in (0,1): collect(index)
+        else:
+            # Both processes observed the held reservation before READY.
+            # Force each winner in turn; this is an ordered control, not a race.
+            release(ordered);collect(ordered)
+            if results[ordered]!="HANDOFF_RACE_PASS "+outcome:
+                raise AssertionError("ordered winner failed: "+repr(results))
+            release(1-ordered);collect(1-ordered)
         if sorted(results)!=sorted(["RACE_FENCED","HANDOFF_RACE_PASS "+outcome]):
             raise AssertionError("not exactly one recovery winner: "+repr(results))
         return "java" if results[0].startswith("HANDOFF_RACE_PASS") else "nativeaot"
@@ -32,8 +42,9 @@ def run():
     java = [sys.argv[1], "-Xcheck:jni", "-Djava.library.path="+sys.argv[2], "-cp", sys.argv[3], "dev.oreslang.workflow.BudgetHandoff"]
     net = [sys.argv[4]]
     wins={"java":0,"nativeaot":0}
+    controlled={"java":0,"nativeaot":0}
     for first,second,tag in [(java,net,"java-to-nativeaot"),(net,java,"nativeaot-to-java")]:
-        for outcome,round_id in ((o,i) for o in ("committed","not_applied") for i in range(9)):
+        for outcome,round_id in ((o,i) for o in ("committed","not_applied") for i in range(11)):
             with tempfile.TemporaryDirectory(prefix="atto-handoff-") as directory:
                 os.chmod(directory,0o700)
                 with subprocess.Popen(first+["claim",directory,outcome],stdout=subprocess.PIPE,text=True) as child:
@@ -52,10 +63,16 @@ def run():
                 if round_id==0:
                     result=subprocess.run(second+["settle",directory,outcome,*match.groups()],check=True,capture_output=True,text=True,timeout=30)
                     if result.stdout.strip()!="HANDOFF_SETTLE_PASS "+outcome: raise AssertionError(result.stdout)
-                else:
+                elif round_id<9:
                     winner=race_recover(java,net,directory,outcome,match.groups())
                     wins[winner]+=1
                     print("CROSS_RUNTIME_RECOVERY_RACE_PASS",tag,outcome,round_id,winner,flush=True)
+                else:
+                    order=round_id-9
+                    winner=race_recover(java,net,directory,outcome,match.groups(),ordered=order)
+                    if winner!=("java","nativeaot")[order]: raise AssertionError("wrong ordered winner")
+                    controlled[winner]+=1
+                    print("CROSS_RUNTIME_ORDERED_RECOVERY_PASS",tag,outcome,winner,flush=True)
                 result=subprocess.run(first+["inspect",directory,outcome],check=True,capture_output=True,text=True,timeout=30)
                 if result.stdout.strip()!="HANDOFF_INSPECT_PASS "+outcome: raise AssertionError(result.stdout)
                 if round_id==0: print("CROSS_RUNTIME_HANDOFF_PASS",tag,outcome,flush=True)
@@ -63,4 +80,6 @@ def run():
     print("CROSS_RUNTIME_HANDOFF_TOTAL cases=4 kills=4 settle=4 reopen=4")
     print("CROSS_RUNTIME_RECOVERY_RACE_TOTAL races=32 kills=32 winners=32 fenced=32 reopen=32")
     print("RECOVERY_WIN_DISTRIBUTION",wins)
+    if controlled!={"java":4,"nativeaot":4}: raise AssertionError(controlled)
+    print("CROSS_RUNTIME_ORDERED_RECOVERY_TOTAL cases=8 java=4 nativeaot=4 fenced=8 kills=8 reopen=8")
 if __name__=="__main__":run()
