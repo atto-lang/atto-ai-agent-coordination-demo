@@ -180,10 +180,55 @@ static void competing_refund(){
  f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
  CHECK(f.settle("a","not_applied","ra")==WF_FENCED);
 }
+
+static int cancel(Fixture& f){return wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,f.e,f.v,"a","ka",digest,&f.v);}
+static void cancellation(){
+ Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
+ f.c.allow=false;CHECK(cancel(f)==WF_UNAUTHORIZED);f.c.allow=true;
+ CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,f.e,f.v,"a","kb",digest,&f.v)==WF_FENCED);
+ f.snapshot(3,1,2,0);
+ int64_t olde=f.e,oldv=f.v;CHECK(wf_activate(f.s,"tenant","run",rev,olde,&f.e,&f.v)==WF_OK);
+ CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,olde,oldv,"a","ka",digest,&oldv)==WF_FENCED);
+ f.c.verify=false;CHECK(cancel(f)==WF_OK);f.reopen();
+ f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
+ CHECK(cancel(f)==WF_FENCED);CHECK(f.claim("a","ka")==WF_FENCED);
+ CHECK(f.reserve("a","ma","ka",2)==WF_DUPLICATE);
+ CHECK(f.reserve("b","mb","kb",3)==WF_OK);f.snapshot(3,0,3,0);
+}
+static void cancellation_rollback(){
+ const char* triggers[]={
+  "CREATE TRIGGER test_abort BEFORE UPDATE OF state ON inbox BEGIN SELECT RAISE(ABORT,'test fault'); END",
+  "CREATE TRIGGER test_abort BEFORE UPDATE OF free ON budget WHEN NEW.free>OLD.free BEGIN SELECT RAISE(ABORT,'test fault'); END",
+  "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow BEGIN SELECT RAISE(ABORT,'test fault'); END"
+ };
+ for(const char* trigger:triggers){
+  Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
+  inject(f,trigger);int64_t old=f.v;
+  CHECK(cancel(f)!=WF_OK);CHECK(f.v==old);
+  f.reopen();f.snapshot(3,1,2,0);effect_snapshot(f,1,0,0,0,1);
+  inject(f,"DROP TRIGGER test_abort");
+  CHECK(cancel(f)==WF_OK);f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
+ }
+}
+static void cancel_claim_race(){
+ Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
+ int winner=race(f,[&](int i){return i?f.claim("a","ka"):cancel(f);});
+ if(winner==0){f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);CHECK(f.claim("a","ka")==WF_FENCED);}
+ else{f.snapshot(3,1,2,0);effect_snapshot(f,0,1,0,0,1);CHECK(cancel(f)==WF_FENCED);}
+}
+static void cancel_claimed(){
+ Fixture f(3);CHECK(f.reserve("a","ma","ka",3)==WF_OK);CHECK(f.claim("a","ka")==WF_OK);
+ f.reopen();CHECK(cancel(f)==WF_FENCED);f.snapshot(3,0,3,0);
+ f.c.verify=false;CHECK(f.settle("a","not_applied","ra")==WF_UNAUTHORIZED);
+ f.snapshot(3,0,3,0);
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
  std::cout<<"NATIVE_WORKFLOW_BUDGET_ATOMICITY_PASS rollback_boundaries=6 races=32\n";
+ cancellation();cancellation_rollback();cancel_claimed();
+ for(int i=0;i<16;i++)cancel_claim_race();
+ std::cout<<"NATIVE_WORKFLOW_CANCEL_PASS rollback_boundaries=3 races=16\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

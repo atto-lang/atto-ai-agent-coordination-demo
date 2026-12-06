@@ -256,6 +256,38 @@ int wf_accept_budgeted_step(wf_store *s,const char *t,const char *r,const char *
   if(cost<=0)return WF_INVALID;
   return accept_impl(s,t,r,rev,epoch,version,step,msg,key,digest,cost,new_version);
 }
+// Local cancellation is permitted only before any durable dispatch claim.
+// Preserve the effect identity as a terminal tombstone; no remote receipt is
+// manufactured. The existing not_applied count includes this local outcome.
+int wf_cancel_prepared_budgeted_step(wf_store *s,const char *t,const char *r,const char *rev,
+ int64_t epoch,int64_t version,const char *step,const char *key,const char *digest,
+ int64_t *new_version) {
+  if(!run_id(t,r,rev)||!safe(step)||!safe(key)||!hex(digest,64)||
+     epoch<1||version<1||!new_version)return WF_INVALID;
+  int a=auth(s,"cancel_prepared_budgeted_step",t,r,rev,epoch,version,step,key,digest);if(a)return a;
+  std::lock_guard<std::mutex> lock(s->mutex);
+  Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
+  int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
+  auto p=prepare(s,"UPDATE effects SET state='not_applied' WHERE tenant=? AND run=? AND step=? AND effect_key=? AND digest=? AND state='prepared' AND receipt IS NULL AND EXISTS(SELECT 1 FROM budget_hold h WHERE h.tenant=effects.tenant AND h.run=effects.run AND h.step=effects.step)");
+  if(!p)return WF_STORAGE_ERROR;
+  bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,step);bind(p.get(),4,key);bind(p.get(),5,digest);
+  if(step_done(p.get()))return WF_STORAGE_ERROR;
+  if(sqlite3_changes(s->db)!=1)return WF_FENCED;
+  p.reset();
+  auto in=prepare(s,"UPDATE inbox SET state='not_applied' WHERE tenant=? AND run=? AND step=? AND state='accepted'");
+  if(!in)return WF_STORAGE_ERROR;
+  bind(in.get(),1,t);bind(in.get(),2,r);bind(in.get(),3,step);
+  if(step_done(in.get())||sqlite3_changes(s->db)!=1)return WF_STORAGE_ERROR;
+  in.reset();
+  auto refund=prepare(s,"UPDATE budget SET free=free+(SELECT amount FROM budget_hold WHERE tenant=? AND run=? AND step=?) WHERE tenant=? AND run=?");
+  if(!refund)return WF_STORAGE_ERROR;
+  bind(refund.get(),1,t);bind(refund.get(),2,r);bind(refund.get(),3,step);bind(refund.get(),4,t);bind(refund.get(),5,r);
+  if(step_done(refund.get())||sqlite3_changes(s->db)!=1)return WF_STORAGE_ERROR;
+  refund.reset();
+  if(bump(s,t,r))return WF_STORAGE_ERROR;
+  if(!tx.commit())return WF_STORAGE_ERROR;
+  *new_version=version+1;return WF_OK;
+}
 int wf_claim_dispatch(wf_store *s,const char *t,const char *r,const char *rev,
  int64_t epoch,int64_t version,const char *step,const char *key,const char *digest,
  int64_t *new_version) {
