@@ -95,7 +95,7 @@ int fenced(wf_store *s,const char *t,const char *r,const char *rev,
 // database count. extra is the additional headroom required by this action.
 int drain_headroom(wf_store *s,const char *t,const char *r,int64_t version,int64_t extra) {
   if(version<0 || version>=limit || extra<0 || extra>limit-version-1)return WF_FENCED;
-  auto p=prepare(s,"SELECT COUNT(CASE WHEN state='prepared' THEN 1 END),COUNT(CASE WHEN state='in_doubt' THEN 1 END) FROM effects WHERE tenant=? AND run=?");
+  auto p=prepare(s,"SELECT COUNT(CASE WHEN state='prepared' THEN 1 END),COUNT(CASE WHEN state='in_doubt' THEN 1 END) FROM effects WHERE tenant=? AND run=? AND state IN ('prepared','in_doubt')");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);
   if(sqlite3_step(p.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
@@ -153,6 +153,7 @@ int wf_open(const char *directory,wf_authorize_fn authorize,wf_verify_receipt_fn
     effect_key TEXT NOT NULL UNIQUE,digest TEXT NOT NULL,state TEXT NOT NULL,
     receipt TEXT UNIQUE,PRIMARY KEY(tenant,run,step),
     FOREIGN KEY(tenant,run) REFERENCES workflow(tenant,run));
+   CREATE INDEX IF NOT EXISTS effects_drain_state_idx ON effects(tenant,run,state);
    CREATE TABLE IF NOT EXISTS budget(tenant TEXT NOT NULL,run TEXT NOT NULL,
     capacity INTEGER NOT NULL CHECK(typeof(capacity)='integer' AND capacity>=0),
     free INTEGER NOT NULL CHECK(typeof(free)='integer' AND free>=0 AND free<=capacity),
