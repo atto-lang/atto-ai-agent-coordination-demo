@@ -17,7 +17,7 @@ struct Ctx { bool allow=true,verify=true; std::string amount="",child="",child_e
 static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *step,const char *,const char *d,const char *msg,const char *out,const char *receipt) {
  auto &c=*static_cast<Ctx*>(ptr);
  if(!c.allow)return 0;
- if(!strcmp(act,"delegate_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
+ if(!strcmp(act,"delegate_budget")||!strcmp(act,"retire_unused_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
  if(!strcmp(act,"set_budget")||!strcmp(act,"accept_budgeted_step"))return out&&c.amount==out;
  return 1;
 }
@@ -270,6 +270,47 @@ static void delegation_rollback(){
  CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
  f.snapshot(3,1,2,0);child_snapshot(f,"child",2,2,0,0);
 }
+
+static int retire(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
+ f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
+ return wf_retire_unused_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
+}
+static void retirement(){
+ Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0;
+ create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+ CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
+ CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
+ f.c.amount="3";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ma","ka",digest,3,&gv)==WF_OK);
+ CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
+ CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ka",digest,&gv)==WF_OK);
+ CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,2)==WF_FENCED);
+ f.c.allow=false;CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_UNAUTHORIZED);f.c.allow=true;
+ CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
+ child_snapshot(f,"grandchild",0,0,0,0);child_snapshot(f,"child",4,4,0,0);
+ CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
+ CHECK(wf_activate(f.s,"tenant","grandchild",rev,ge,&ge,&gv)==WF_FENCED);
+ CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+ f.reopen();f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
+}
+static void retire_rollback(){
+ Fixture f(3);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,3)==WF_OK);
+ const char* triggers[]={
+ "CREATE TRIGGER test_abort BEFORE UPDATE OF free ON budget WHEN NEW.run='run' BEGIN SELECT RAISE(ABORT,'test fault'); END",
+ "CREATE TRIGGER test_abort BEFORE UPDATE OF phase ON workflow WHEN NEW.run='child' BEGIN SELECT RAISE(ABORT,'test fault'); END",
+ "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow WHEN NEW.run='run' BEGIN SELECT RAISE(ABORT,'test fault'); END"
+ };
+ for(const char* trigger:triggers){
+  inject(f,trigger);auto pv=f.v,old=cv;
+  CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,3)!=WF_OK);
+  CHECK(f.v==pv&&cv==old);f.reopen();f.snapshot(3,0,3,0);child_snapshot(f,"child",3,3,0,0);
+  inject(f,"DROP TRIGGER test_abort");
+ }
+ CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,3)==WF_OK);
+ f.snapshot(3,3,0,0);child_snapshot(f,"child",0,0,0,0);
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
@@ -281,4 +322,6 @@ int main(){try{
  std::cout<<"NATIVE_WORKFLOW_CANCEL_PASS rollback_boundaries=3 races=16\n";
  delegation();delegation_rollback();
  std::cout<<"NATIVE_WORKFLOW_DELEGATION_PASS rollback_boundaries=2 depth=2\n";
+ retirement();retire_rollback();
+ std::cout<<"NATIVE_WORKFLOW_RETIRE_PASS rollback_boundaries=3 depth=2\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
