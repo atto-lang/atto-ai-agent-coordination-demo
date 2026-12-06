@@ -281,6 +281,16 @@ static void recovery_ledger_persists_and_migrates(){
  int64_t before=f.v,out=-77;
  CHECK(wf_accept_step(f.s,"tenant","run",rev,f.e,f.v,"c","mc","kc",digest,&out)==WF_STORAGE_ERROR);
  CHECK(out==-77&&f.v==before);
+ // Terminal credit is consumed exactly once when all effects are committed.
+ {
+  Fixture done(3);CHECK(done.reserve("a","ma","ka",1)==WF_OK);
+  CHECK(done.claim("a","ka")==WF_OK);CHECK(done.settle("a","committed","rb")==WF_OK);
+  int64_t result=-77;
+  CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_OK);
+  done.v=result;ledger(0,0,done.e,done.v,0);
+  done.reopen();ledger(0,0,done.e,done.v,0);
+  CHECK(wf_activate(done.s,"tenant","run",rev,done.e,&done.e,&done.v)==WF_FENCED);
+ }
  std::cout<<"NATIVE_PERSISTENT_RECOVERY_LEDGER_PASS transitions=5 migration=1 tamper_denied=1\n";
 }
 static void admission_rollback(){
