@@ -7,7 +7,7 @@ extern "C" {
 
 typedef struct wf_store wf_store;
 enum { WF_OK=0, WF_FENCED=1, WF_DUPLICATE=2, WF_UNAUTHORIZED=3,
-       WF_INVALID=4, WF_STORAGE_ERROR=5, WF_UNKNOWN=6 };
+       WF_INVALID=4, WF_STORAGE_ERROR=5, WF_UNKNOWN=6, WF_BUDGET_EXHAUSTED=7 };
 
 // These callbacks MUST come from a trusted host control plane, not the agent.
 // Return 1 only on independently verified authorization/remote outcome.
@@ -35,6 +35,15 @@ int wf_accept_step(wf_store *, const char *tenant, const char *run,
   const char *revision, int64_t epoch, int64_t version,
   const char *step, const char *message_id, const char *effect_key,
   const char *digest, int64_t *new_version);
+// Trusted authorization receives exact decimal capacity/cost in outcome.
+int wf_set_budget(wf_store *, const char *tenant, const char *run, const char *revision,
+  int64_t epoch, int64_t version, int64_t capacity, int64_t *new_version);
+int wf_accept_budgeted_step(wf_store *, const char *tenant, const char *run,
+  const char *revision, int64_t epoch, int64_t version, const char *step,
+  const char *message_id, const char *effect_key, const char *digest,
+  int64_t cost, int64_t *new_version);
+int wf_inspect_budget(wf_store *, const char *tenant, const char *run, const char *revision,
+  int64_t *capacity, int64_t *free, int64_t *held, int64_t *spent);
 int wf_claim_dispatch(wf_store *, const char *tenant, const char *run,
   const char *revision, int64_t epoch, int64_t version,
   const char *step, const char *effect_key, const char *digest,
