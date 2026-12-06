@@ -17,9 +17,12 @@
 #define CHECK(expr) do { if(!(expr)) {std::cerr << "FAILED " << #expr << " line " << __LINE__ << '\n';std::exit(1);} } while(0)
 static const char *rev="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char *digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-struct Ctx { bool allowed=true;bool verified=true;std::string remote;bool rotate=false;std::string dir;};
-static int authorize(void *p,const char *,const char *,const char *,const char *,int64_t,int64_t,
- const char *,const char *,const char *,const char *,const char *,const char *) {return ((Ctx*)p)->allowed?1:0;}
+struct Ctx { bool allowed=true;bool verified=true;std::string remote;bool rotate=false;std::string dir;bool deny_dispatch=false;bool definitive_no_effect=false;};
+static int authorize(void *p,const char *action,const char *,const char *,const char *,int64_t,int64_t,
+ const char *,const char *,const char *,const char *,const char *,const char *) {
+ auto *ctx=(Ctx*)p;
+ return ctx->allowed && !(ctx->deny_dispatch && strcmp(action,"claim_dispatch")==0) ? 1 : 0;
+}
 static int verify(void *p,const char *t,const char *r,const char *revision,
  const char *step,const char *key,const char *d,const char *outcome,const char *receipt) {
  auto *ctx=(Ctx*)p;
@@ -31,8 +34,11 @@ static int verify(void *p,const char *t,const char *r,const char *revision,
  }
  if(!ctx->verified || strcmp(t,"tenant-a")!=0 || strcmp(r,"run-a")!=0 ||
    strcmp(revision,rev)!=0 || strcmp(step,"step-1")!=0 ||
-   strcmp(key,"key-1")!=0 || strcmp(d,digest)!=0 ||
-   strcmp(outcome,"committed")!=0 || strcmp(receipt,"receipt-1")!=0)return 0;
+   strcmp(key,"key-1")!=0 || strcmp(d,digest)!=0)return 0;
+ if(ctx->definitive_no_effect) {
+   return strcmp(outcome,"not_applied")==0 && strcmp(receipt,"receipt-no-effect")==0 ? 1 : 0;
+ }
+ if(strcmp(outcome,"committed")!=0 || strcmp(receipt,"receipt-1")!=0)return 0;
  if(!ctx->remote.empty()){
    std::ifstream f(ctx->remote);std::string line;std::getline(f,line);
    return f.good() || f.eof() ? (line=="key-1|"+std::string(digest)+"|receipt-1") : 0;
@@ -174,11 +180,52 @@ static void test_same_handle_thread_race() {
  snapshot(s,e,v+1,0,1,0,0,1);wf_close(s);
  std::cout<<"native-sqlite same-handle-thread-fence PASS\n";
 }
+// Trusted test-only authorization and receipt controls. No real provider or
+// budget ledger is implemented by this adapter.
+static void test_definitive_no_effect_after_epoch_change() {
+ Ctx c;c.dir=dir();wf_store *s=open(c);int64_t e,v,n=0;
+ seed(s,e,v);accept(s,e,v,n);v=n;claim(s,e,v,n);v=n;
+ c.deny_dispatch=true;c.definitive_no_effect=true;
+ CHECK(wf_claim_dispatch(s,"tenant-a","run-a",rev,e,v,"step-1","key-1",digest,&n)==WF_UNAUTHORIZED);
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,e,v,"step-1","not_applied","wrong-receipt",&n)==WF_UNAUTHORIZED);
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,e,v,"step-1","committed","receipt-1",&n)==WF_UNAUTHORIZED);
+ snapshot(s,e,v,0,1,0,0,1);
+ c.rotate=true;
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,e,v,"step-1","not_applied","receipt-no-effect",&n)==WF_FENCED);
+ snapshot(s,2,v+1,0,1,0,0,1);
+ wf_close(s);s=open(c);
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,1,v,"step-1","not_applied","receipt-no-effect",&n)==WF_FENCED);
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,2,v+1,"step-1","not_applied","receipt-no-effect",&n)==WF_OK);
+ CHECK(n==v+2);snapshot(s,2,n,0,0,0,1,1);
+ wf_close(s);s=open(c);
+ snapshot(s,2,n,0,0,0,1,1);
+ int64_t next=0;
+ CHECK(wf_reconcile(s,"tenant-a","run-a",rev,2,n,"step-1","not_applied","receipt-no-effect",&next)==WF_FENCED);
+ c.deny_dispatch=false;
+ CHECK(wf_claim_dispatch(s,"tenant-a","run-a",rev,2,n,"step-1","key-1",digest,&next)==WF_FENCED);
+ CHECK(wf_finish(s,"tenant-a","run-a",rev,2,n,&next)==WF_FENCED);
+ snapshot(s,2,n,0,0,0,1,1);wf_close(s);
+ std::cout<<"native-sqlite definitive-no-effect-epoch-restart PASS\n";
+}
+static void test_competing_definitive_receipts() {
+ Ctx a;a.dir=dir();a.definitive_no_effect=true;wf_store *s=open(a);
+ int64_t e,v,n;seed(s,e,v);accept(s,e,v,n);v=n;claim(s,e,v,n);v=n;
+ Ctx b;b.dir=a.dir;b.definitive_no_effect=true;wf_store *other=open(b);
+ int rc1=99,rc2=99;int64_t n1=-1,n2=-1;
+ std::thread one([&]{rc1=wf_reconcile(s,"tenant-a","run-a",rev,e,v,"step-1","not_applied","receipt-no-effect",&n1);});
+ std::thread two([&]{rc2=wf_reconcile(other,"tenant-a","run-a",rev,e,v,"step-1","not_applied","receipt-no-effect",&n2);});
+ one.join();two.join();
+ CHECK((rc1==WF_OK && rc2==WF_FENCED && n1==v+1)||(rc2==WF_OK && rc1==WF_FENCED && n2==v+1));
+ snapshot(s,e,v+1,0,0,0,1,1);wf_close(other);wf_close(s);
+ s=open(a);snapshot(s,e,v+1,0,0,0,1,1);wf_close(s);
+ std::cout<<"native-sqlite competing-definitive-receipts PASS\n";
+}
 int main(){
  Ctx c;c.dir=dir();wf_store *s=nullptr;
  CHECK(wf_open(c.dir.c_str(),nullptr,verify,&c,&s)==WF_INVALID);
  CHECK(wf_open(c.dir.c_str(),authorize,nullptr,&c,&s)==WF_INVALID);
  test_atomic_and_replay();test_epoch_during_verification();test_sigkill();test_claim_race();test_unsafe_path();
  test_killed_before_external_dispatch();test_same_handle_thread_race();
- std::cout<<"NATIVE_SQLITE_RESULT passed=true cases=7 scope=host-C++-SQLite-not-Oreslang-guest\n";
+ test_definitive_no_effect_after_epoch_change();test_competing_definitive_receipts();
+ std::cout<<"NATIVE_SQLITE_RESULT passed=true cases=9 scope=host-C++-SQLite-not-Oreslang-guest\n";
 }
