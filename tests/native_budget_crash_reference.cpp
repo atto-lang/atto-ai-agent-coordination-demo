@@ -15,7 +15,8 @@ struct Db {
  sqlite3 *db=nullptr;
  explicit Db(const S& path) {
    if(sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE, nullptr)!=SQLITE_OK) {
-     if(db) sqlite3_close(db); throw std::runtime_error("open");
+     if(db) { sqlite3_close(db); }
+     throw std::runtime_error("open");
    }
    sqlite3_busy_timeout(db,5000);
    exec("PRAGMA synchronous=FULL");
