@@ -118,6 +118,9 @@ static void activation_version_bounds(){
  };
  for(const auto &x:cases){
   Fixture f(5);
+  // Negative versions are an out-of-band legacy corruption fixture. Disable
+  // only the mirror trigger while constructing it; runtime checks remain live.
+  if(x.version<0)inject(f,"DROP TRIGGER recovery_ledger_workflow_update");
   // Trusted test-only fixture positioning; no operational database edits.
   const auto sql="UPDATE workflow SET epoch="+std::to_string(x.epoch)+",version="+std::to_string(x.version);
   inject(f,sql.c_str());f.e=x.epoch;f.v=x.version;
@@ -158,7 +161,7 @@ static void activation_version_bounds(){
     {"epoch=2147483647,version=2",2147483647,2}
   };
   for(const auto& x:cases){
-   Fixture f(5);const auto sql=std::string("UPDATE workflow SET ")+x.expr;inject(f,sql.c_str());
+   Fixture f(5);inject(f,"DROP TRIGGER recovery_ledger_workflow_update");const auto sql=std::string("UPDATE workflow SET ")+x.expr;inject(f,sql.c_str());
    const auto original=counter_bytes(f);f.e=x.epoch;f.v=x.version;
    CHECK(f.reserve("a","ma","ka",3)==WF_FENCED);CHECK(f.v==x.version);
    int64_t e=-77,v=-88;
