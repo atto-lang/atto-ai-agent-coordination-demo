@@ -349,6 +349,69 @@ static void finish_with_active_child(){
  CHECK(wf_finish(f.s,"tenant","run",rev,f.e,f.v,&f.v)==WF_OK);
  f.snapshot(5,3,0,2);
 }
+
+ // Two distinct connections/processes, each starts with the same child fence.
+ // The original race helper increments the root version unconditionally;
+ // these races have different affected runs, so inspect actual versions.
+static int64_t observed_version(Fixture& f,const char* run,int64_t epoch){
+ int64_t e=-1,v=-1,a,b,c,d,i;
+ CHECK(wf_inspect(f.s,"tenant",run,rev,&e,&v,&a,&b,&c,&d,&i)==WF_OK);
+ CHECK(e==epoch);return v;
+}
+static void retirement_admission_race(){
+ Fixture f(5);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+ const auto pv=f.v,old=cv;
+ int winner=race(f,[&](int i){
+  if(!i)return retire_drained(f,"run",f.e,f.v,"child",ce,cv,4);
+  f.c.amount="2";return wf_accept_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ma","ka",digest,2,&cv);
+ });
+ f.v=observed_version(f,"run",f.e);cv=observed_version(f,"child",ce);
+ CHECK(cv==old+1);
+ if(winner==0){
+  CHECK(f.v==pv+1);f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
+  f.c.amount="2";CHECK(wf_accept_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ma","ka",digest,2,&cv)==WF_FENCED);
+ }else{
+  CHECK(f.v==pv);f.snapshot(5,1,4,0);child_snapshot(f,"child",4,2,2,0);
+  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
+  CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ka",digest,&cv)==WF_OK);
+  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+  f.snapshot(5,5,0,0);
+ }
+}
+static void retirement_delegation_race(){
+ Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0;
+ create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+ const auto pv=f.v,old=cv,oldg=gv;
+ int winner=race(f,[&](int i){
+  return i?delegate(f,"child",ce,cv,"grandchild",ge,gv,3):retire_drained(f,"run",f.e,f.v,"child",ce,cv,4);
+ });
+ f.v=observed_version(f,"run",f.e);cv=observed_version(f,"child",ce);gv=observed_version(f,"grandchild",ge);
+ CHECK(cv==old+1);
+ if(winner==0){
+  CHECK(f.v==pv+1&&gv==oldg);f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
+  int64_t a,b,c,d;CHECK(wf_inspect_budget(f.s,"tenant","grandchild",rev,&a,&b,&c,&d)==WF_FENCED);
+  CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
+ }else{
+  CHECK(f.v==pv&&gv==oldg+1);f.snapshot(5,1,4,0);child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
+  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
+  CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
+  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+  f.snapshot(5,5,0,0);
+ }
+}
+static void competing_sibling_delegation(){
+ Fixture f(3);int64_t ce=0,cv=0,se=0,sv=0;
+ create_child(f,"child",ce,cv);create_child(f,"sibling",se,sv);
+ auto pv=f.v,oldc=cv,olds=sv;
+ int winner=race(f,[&](int i){return i?delegate(f,"run",f.e,f.v,"sibling",se,sv,2):delegate(f,"run",f.e,f.v,"child",ce,cv,2);});
+ CHECK(observed_version(f,"run",f.e)==pv+1);cv=observed_version(f,"child",ce);sv=observed_version(f,"sibling",se);
+ CHECK(cv==oldc+(winner==0)&&sv==olds+(winner==1));f.snapshot(3,1,2,0);
+ if(winner==0){child_snapshot(f,"child",2,2,0,0);CHECK(delegate(f,"run",f.e,f.v,"sibling",se,sv,2)==WF_BUDGET_EXHAUSTED);}
+ else{child_snapshot(f,"sibling",2,2,0,0);CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_BUDGET_EXHAUSTED);}
+ f.snapshot(3,1,2,0);
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
@@ -364,4 +427,6 @@ int main(){try{
  std::cout<<"NATIVE_WORKFLOW_RETIRE_PASS rollback_boundaries=3 depth=2\n";
  spent_retirement();finish_with_active_child();
  std::cout<<"NATIVE_WORKFLOW_SPENT_RETIRE_PASS rollback_boundaries=1 depth=2\n";
+ for(int i=0;i<16;i++){retirement_admission_race();retirement_delegation_race();competing_sibling_delegation();}
+ std::cout<<"NATIVE_WORKFLOW_HIERARCHY_RACE_PASS races=48\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
