@@ -83,8 +83,10 @@ int fenced(wf_store *s,const char *t,const char *r,const char *rev,
   int rc=sqlite3_step(p.get());
   if(rc==SQLITE_DONE) return WF_FENCED;
   if(rc!=SQLITE_ROW)return WF_STORAGE_ERROR;
-  return (sqlite3_column_int64(p.get(),0)==epoch && sqlite3_column_int64(p.get(),1)==ver &&
-      strcmp((const char*)sqlite3_column_text(p.get(),2),"running")==0 && ver<limit)
+  return (sqlite3_column_type(p.get(),0)==SQLITE_INTEGER && sqlite3_column_type(p.get(),1)==SQLITE_INTEGER &&
+      epoch>=1 && epoch<=ver && ver<limit &&
+      sqlite3_column_int64(p.get(),0)==epoch && sqlite3_column_int64(p.get(),1)==ver &&
+      strcmp((const char*)sqlite3_column_text(p.get(),2),"running")==0)
     ? WF_OK : WF_FENCED;
 }
 int bump(wf_store *s,const char *t,const char *r) {
@@ -171,7 +173,7 @@ int wf_activate(wf_store *s,const char *t,const char *r,const char *rev,
   int a=auth(s,"activate",t,r,rev,expected,0);if(a)return a;
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
-  auto p=prepare(s,"UPDATE workflow SET epoch=epoch+1,version=version+1 WHERE tenant=? AND run=? AND revision=? AND epoch=? AND epoch<? AND typeof(version)='integer' AND version>=0 AND version<? AND phase='running'");
+  auto p=prepare(s,"UPDATE workflow SET epoch=epoch+1,version=version+1 WHERE tenant=? AND run=? AND revision=? AND epoch=? AND typeof(epoch)='integer' AND epoch<? AND typeof(version)='integer' AND version>=epoch AND version<? AND phase='running'");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,rev);bind(p.get(),4,expected);bind(p.get(),5,limit);bind(p.get(),6,limit);
   if(step_done(p.get()))return WF_STORAGE_ERROR;
