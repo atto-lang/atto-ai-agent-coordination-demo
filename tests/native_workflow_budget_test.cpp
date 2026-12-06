@@ -348,7 +348,7 @@ static void refund_admission_race(){
  std::cout<<"NATIVE_BUDGET_REFUND_ADMISSION_RACE_PASS rounds=32\n";
 }
 int main(){try{
- lifecycle();maximum();kill_after_claim();activation_version_bounds();counter_storage_classes();drain_headroom_bounds();
+ lifecycle();maximum();kill_after_claim();activation_version_bounds();counter_storage_classes();drain_headroom_bounds();drain_headroom_index_plan();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
