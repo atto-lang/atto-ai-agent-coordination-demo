@@ -257,25 +257,25 @@ static void drain_headroom_index_plan(){
 
 static void recovery_ledger_persists_and_migrates(){
  Fixture f(8);
- auto ledger=[&](int64_t p,int64_t u,int64_t g,int64_t v,int64_t terminal){
+ auto ledger=[&](Fixture& target,int64_t p,int64_t u,int64_t g,int64_t v,int64_t terminal){
   sqlite3* db=nullptr;sqlite3_stmt* q=nullptr;
-  CHECK(sqlite3_open_v2((f.dir+"/workflow-native.sqlite").c_str(),&db,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
+  CHECK(sqlite3_open_v2((target.dir+"/workflow-native.sqlite").c_str(),&db,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK);
   CHECK(sqlite3_prepare_v2(db,"SELECT prepared_count,uncertain_count,generation,version,terminal_credits FROM recovery_ledger WHERE tenant='tenant' AND run='run'",-1,&q,nullptr)==SQLITE_OK);
   CHECK(sqlite3_step(q)==SQLITE_ROW);
   CHECK(sqlite3_column_int64(q,0)==p&&sqlite3_column_int64(q,1)==u&&sqlite3_column_int64(q,2)==g&&sqlite3_column_int64(q,3)==v&&sqlite3_column_int64(q,4)==terminal);
   CHECK(sqlite3_step(q)==SQLITE_DONE);sqlite3_finalize(q);sqlite3_close(db);
  };
- ledger(0,0,f.e,f.v,1);
- CHECK(f.reserve("a","ma","ka",2)==WF_OK);ledger(1,0,f.e,f.v,1);
- CHECK(f.claim("a","ka")==WF_OK);ledger(0,1,f.e,f.v,1);
- f.reopen();ledger(0,1,f.e,f.v,1);
- CHECK(f.settle("a","not_applied","ra")==WF_OK);ledger(0,0,f.e,f.v,1);
+ ledger(f,0,0,f.e,f.v,1);
+ CHECK(f.reserve("a","ma","ka",2)==WF_OK);ledger(f,1,0,f.e,f.v,1);
+ CHECK(f.claim("a","ka")==WF_OK);ledger(f,0,1,f.e,f.v,1);
+ f.reopen();ledger(f,0,1,f.e,f.v,1);
+ CHECK(f.settle("a","not_applied","ra")==WF_OK);ledger(f,0,0,f.e,f.v,1);
  // Drop the ledger and its triggers to emulate a pre-ledger database. Opening
  // must backfill exact counters from durable effect states in one schema pass.
  inject(f,"DROP TRIGGER recovery_ledger_workflow_insert; DROP TRIGGER recovery_ledger_workflow_update; DROP TRIGGER recovery_ledger_effect_insert; DROP TRIGGER recovery_ledger_effect_update; DROP TRIGGER recovery_ledger_effect_delete; DROP TABLE recovery_ledger;");
- f.reopen();ledger(0,0,f.e,f.v,1);
+ f.reopen();ledger(f,0,0,f.e,f.v,1);
  CHECK(f.reserve("b","mb","kb",2)==WF_OK);CHECK(f.claim("b","kb")==WF_OK);
- f.reopen();ledger(0,1,f.e,f.v,1);
+ f.reopen();ledger(f,0,1,f.e,f.v,1);
  // Detect unauthorized/torn ledger edits and fail closed without advancing.
  inject(f,"UPDATE recovery_ledger SET generation=generation+1 WHERE tenant='tenant' AND run='run'");
  int64_t before=f.v,out=-77;
@@ -287,8 +287,8 @@ static void recovery_ledger_persists_and_migrates(){
   CHECK(done.claim("a","ka")==WF_OK);CHECK(done.settle("a","committed","rb")==WF_OK);
   int64_t result=-77;
   CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_OK);
-  done.v=result;ledger(0,0,done.e,done.v,0);
-  done.reopen();ledger(0,0,done.e,done.v,0);
+  done.v=result;ledger(done,0,0,done.e,done.v,0);
+  done.reopen();ledger(done,0,0,done.e,done.v,0);
   CHECK(wf_activate(done.s,"tenant","run",rev,done.e,&done.e,&done.v)==WF_FENCED);
  }
  std::cout<<"NATIVE_PERSISTENT_RECOVERY_LEDGER_PASS transitions=5 migration=1 tamper_denied=1\n";
