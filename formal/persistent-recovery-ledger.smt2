@@ -16,7 +16,7 @@
 (echo "settlement-consumes-one-uncertain-credit unsat")
 (push)(assert valid)(assert (> u 0))
 (assert (not (<= (+ (+ v 1) (* 2 p) (- u 1) 2) cap)))(check-sat)(pop)
-(echo "finish-consumes-terminal-credit unsat")
+(echo "finish-counter-slot-available unsat")
 (push)(assert valid)(assert (= p 0))(assert (= u 0))
 (assert (not (<= (+ v 1 0) cap)))(check-sat)(pop)
 (echo "finish-consumes-terminal-credit unsat")
