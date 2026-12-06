@@ -9,6 +9,7 @@
 (define-fun zero () (_ BitVec 64) (_ bv0 64))
 (define-fun one () (_ BitVec 64) (_ bv1 64))
 (define-fun two () (_ BitVec 64) (_ bv2 64))
+(define-fun four () (_ BitVec 64) (_ bv4 64))
 (define-fun five () (_ BitVec 64) (_ bv5 64))
 (define-fun valid () Bool (and (bvsge v zero) (bvsge p zero) (bvsge u zero)
   (bvsle v cap) (bvsle p cap) (bvsle u cap)))
