@@ -107,6 +107,71 @@ static void effect_snapshot(Fixture& f,int64_t prepared,int64_t uncertain,int64_
  CHECK(wf_inspect(f.s,"tenant","run",rev,&e,&v,&a,&b,&c,&d,&i)==WF_OK);
  CHECK(e==f.e&&v==f.v&&a==prepared&&b==uncertain&&c==committed&&d==not_applied&&i==inbox);
 }
+
+static void activation_version_bounds(){
+ constexpr int64_t cap=2147483646;
+ struct Case {int64_t epoch,version;int status;};
+ const Case cases[]={
+  {1,cap-1,WF_OK},{1,cap,WF_FENCED},{1,cap+1,WF_FENCED},
+  {1,-1,WF_FENCED},{1,std::numeric_limits<int64_t>::max(),WF_FENCED},
+  {cap-1,cap-1,WF_OK},{cap,cap-1,WF_INVALID}
+ };
+ for(const auto &x:cases){
+  Fixture f(5);
+  // Trusted test-only fixture positioning; no operational database edits.
+  const auto sql="UPDATE workflow SET epoch="+std::to_string(x.epoch)+",version="+std::to_string(x.version);
+  inject(f,sql.c_str());f.e=x.epoch;f.v=x.version;
+  int64_t e=-77,v=-88;
+  CHECK(wf_activate(f.s,"tenant","run",rev,x.epoch,&e,&v)==x.status);
+  if(x.status==WF_OK){CHECK(e==x.epoch+1&&v==x.version+1);f.e=e;f.v=v;}
+  else CHECK(e==-77&&v==-88);
+  f.reopen();f.snapshot(5,5,0,0);effect_snapshot(f,0,0,0,0,0);
+  if(x.status==WF_OK){
+   e=-77;v=-88;
+   CHECK(wf_activate(f.s,"tenant","run",rev,f.e,&e,&v)!=WF_OK);
+   CHECK(e==-77&&v==-88);f.reopen();effect_snapshot(f,0,0,0,0,0);
+  }
+ }
+ std::cout<<"NATIVE_ACTIVATION_VERSION_BOUNDS_PASS cases=7\n";
+}
+
+ // A legacy database may have INTEGER affinity without storage-class checks.
+ // These fixtures deliberately set malformed values via the trusted test connection.
+ static std::string counter_bytes(Fixture& f){
+  sqlite3* db=nullptr; sqlite3_stmt* stmt=nullptr;
+  const auto path=f.dir+"/workflow-native.sqlite";
+  int rc=sqlite3_open_v2(path.c_str(),&db,SQLITE_OPEN_READONLY,nullptr);
+  if(rc!=SQLITE_OK){if(db)sqlite3_close(db);throw std::runtime_error("counter read open");}
+  std::string result;
+  rc=sqlite3_prepare_v2(db,"SELECT typeof(epoch)||':'||quote(epoch)||':'||typeof(version)||':'||quote(version) FROM workflow",-1,&stmt,nullptr);
+  if(rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_ROW){const auto* value=sqlite3_column_text(stmt,0);if(value)result=reinterpret_cast<const char*>(value);}
+  sqlite3_finalize(stmt);sqlite3_close(db);CHECK(!result.empty());return result;
+ }
+ static void counter_storage_classes(){
+  struct Case {const char* expr;int64_t epoch,version;};
+  const Case cases[]={
+    {"epoch=1,version=2.5",1,2},
+    {"epoch=1,version='2x'",1,2},
+    {"epoch=1.5,version=2",1,2},
+    {"epoch='1x',version=2",1,2},
+    {"epoch=3,version=2",3,2},
+    {"epoch=2147483647,version=2",2147483647,2}
+  };
+  for(const auto& x:cases){
+   Fixture f(5);const auto sql=std::string("UPDATE workflow SET ")+x.expr;inject(f,sql.c_str());
+   const auto original=counter_bytes(f);f.e=x.epoch;f.v=x.version;
+   CHECK(f.reserve("a","ma","ka",3)==WF_FENCED);CHECK(f.v==x.version);
+   int64_t e=-77,v=-88;
+   CHECK(wf_activate(f.s,"tenant","run",rev,x.epoch,&e,&v)!=WF_OK);CHECK(e==-77&&v==-88);
+   f.reopen();CHECK(counter_bytes(f)==original);f.snapshot(5,5,0,0);
+  }
+  // Last valid ordinary mutation reaches the cap exactly once.
+  Fixture f(5);inject(f,"UPDATE workflow SET epoch=1,version=2147483645");
+  f.e=1;f.v=2147483645;CHECK(f.reserve("a","ma","ka",3)==WF_OK);CHECK(f.v==2147483646);
+  CHECK(f.claim("a","ka")==WF_FENCED);CHECK(f.v==2147483646);
+  f.reopen();f.snapshot(5,2,3,0);effect_snapshot(f,1,0,0,0,1);
+  std::cout<<"NATIVE_COUNTER_STORAGE_CLASSES_PASS malformed=6 last_mutation=1\n";
+ }
 static void admission_rollback(){
  const char* triggers[]={
   "CREATE TRIGGER test_abort BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'test fault'); END",
@@ -229,7 +294,7 @@ static void refund_admission_race(){
  std::cout<<"NATIVE_BUDGET_REFUND_ADMISSION_RACE_PASS rounds=32\n";
 }
 int main(){try{
- lifecycle();maximum();kill_after_claim();
+ lifecycle();maximum();kill_after_claim();activation_version_bounds();counter_storage_classes();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
