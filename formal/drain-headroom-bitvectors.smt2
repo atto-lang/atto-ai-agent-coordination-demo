@@ -50,7 +50,7 @@
 (assert guard-admit) (assert (bvule (bvadd (bvadd (bvadd v one) two) (bvadd u one)) cap))
 (check-sat) (pop)
 (echo "unguarded-admission-mutant sat")
-(push) (assert (= v (bvsub cap four))) (assert (= p zero)) (assert (= u zero))
+(push) (assert (= v (bvsub cap (_ bv3 64)))) (assert (= p zero)) (assert (= u zero))
 (assert (bvugt (bvadd (bvadd v one) (bvadd two one)) cap))
 (check-sat) (pop)
 (echo "signed-i64-wraparound-mutant sat")
