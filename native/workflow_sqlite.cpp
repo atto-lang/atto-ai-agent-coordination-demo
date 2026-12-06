@@ -93,15 +93,25 @@ int fenced(wf_store *s,const char *t,const char *r,const char *rev,
 // Reserve two mutations for each prepared effect, one for each uncertain
 // effect, and one terminal bookkeeping slot. Never multiply an unchecked
 // database count. extra is the additional headroom required by this action.
-int drain_headroom(wf_store *s,const char *t,const char *r,int64_t version,int64_t extra) {
-  if(version<0 || version>=limit || extra<0 || extra>limit-version-1)return WF_FENCED;
-  auto p=prepare(s,"SELECT COUNT(CASE WHEN state='prepared' THEN 1 END),COUNT(CASE WHEN state='in_doubt' THEN 1 END) FROM effects WHERE tenant=? AND run=? AND state IN ('prepared','in_doubt')");
+// Persistent per-run recovery ledger. The triggers below maintain this in the
+// same SQLite transaction as effect/workflow mutations. A missing or stale
+// ledger is a storage-integrity failure, never a reason to recompute silently.
+int drain_headroom(wf_store *s,const char *t,const char *r,int64_t epoch,
+ int64_t version,int64_t extra) {
+  if(epoch<0 || version<0 || version>=limit || extra<0 || extra>limit-version-1)return WF_FENCED;
+  auto p=prepare(s,"SELECT prepared_count,uncertain_count,terminal_credits,generation,version FROM recovery_ledger WHERE tenant=? AND run=?");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);
   if(sqlite3_step(p.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
-  const int64_t prepared=sqlite3_column_int64(p.get(),0),uncertain=sqlite3_column_int64(p.get(),1);
+  for(int i=0;i<5;i++)if(sqlite3_column_type(p.get(),i)!=SQLITE_INTEGER)return WF_STORAGE_ERROR;
+  const int64_t prepared=sqlite3_column_int64(p.get(),0);
+  const int64_t uncertain=sqlite3_column_int64(p.get(),1);
+  const int64_t terminal=sqlite3_column_int64(p.get(),2);
+  const int64_t generation=sqlite3_column_int64(p.get(),3);
+  const int64_t stored_version=sqlite3_column_int64(p.get(),4);
+  if(prepared<0 || uncertain<0 || terminal!=1 || generation!=epoch || stored_version!=version)
+    return WF_STORAGE_ERROR;
   const int64_t room=limit-version-1-extra;
-  if(prepared<0 || uncertain<0)return WF_STORAGE_ERROR;
   if(prepared>room/2 || uncertain>room-2*prepared)return WF_FENCED;
   return WF_OK;
 }
@@ -154,6 +164,53 @@ int wf_open(const char *directory,wf_authorize_fn authorize,wf_verify_receipt_fn
     receipt TEXT UNIQUE,PRIMARY KEY(tenant,run,step),
     FOREIGN KEY(tenant,run) REFERENCES workflow(tenant,run));
    CREATE INDEX IF NOT EXISTS effects_drain_state_idx ON effects(tenant,run,state);
+   CREATE TABLE IF NOT EXISTS recovery_ledger(
+    tenant TEXT NOT NULL,run TEXT NOT NULL,
+    prepared_count INTEGER NOT NULL CHECK(typeof(prepared_count)='integer' AND prepared_count>=0),
+    uncertain_count INTEGER NOT NULL CHECK(typeof(uncertain_count)='integer' AND uncertain_count>=0),
+    terminal_credits INTEGER NOT NULL CHECK(typeof(terminal_credits)='integer' AND terminal_credits IN (0,1)),
+    generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=0),
+    version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version>=0),
+    PRIMARY KEY(tenant,run),FOREIGN KEY(tenant,run) REFERENCES workflow(tenant,run));
+   INSERT OR IGNORE INTO recovery_ledger
+    (tenant,run,prepared_count,uncertain_count,terminal_credits,generation,version)
+    SELECT w.tenant,w.run,
+      (SELECT COUNT(*) FROM effects e WHERE e.tenant=w.tenant AND e.run=w.run AND e.state='prepared'),
+      (SELECT COUNT(*) FROM effects e WHERE e.tenant=w.tenant AND e.run=w.run AND e.state='in_doubt'),
+      CASE WHEN w.phase='finished' THEN 0 ELSE 1 END,w.epoch,w.version
+    FROM workflow w;
+   CREATE TRIGGER IF NOT EXISTS recovery_ledger_workflow_insert
+    AFTER INSERT ON workflow BEGIN
+     INSERT INTO recovery_ledger(tenant,run,prepared_count,uncertain_count,terminal_credits,generation,version)
+     VALUES(NEW.tenant,NEW.run,0,0,1,NEW.epoch,NEW.version);
+    END;
+   CREATE TRIGGER IF NOT EXISTS recovery_ledger_workflow_update
+    AFTER UPDATE OF epoch,version,phase ON workflow BEGIN
+     UPDATE recovery_ledger SET generation=NEW.epoch,version=NEW.version,
+      terminal_credits=CASE WHEN NEW.phase='finished' AND OLD.phase<>'finished' THEN 0 ELSE terminal_credits END
+     WHERE tenant=NEW.tenant AND run=NEW.run;
+    END;
+   CREATE TRIGGER IF NOT EXISTS recovery_ledger_effect_insert
+    AFTER INSERT ON effects BEGIN
+     UPDATE recovery_ledger SET
+      prepared_count=prepared_count+CASE WHEN NEW.state='prepared' THEN 1 ELSE 0 END,
+      uncertain_count=uncertain_count+CASE WHEN NEW.state='in_doubt' THEN 1 ELSE 0 END
+     WHERE tenant=NEW.tenant AND run=NEW.run;
+    END;
+   CREATE TRIGGER IF NOT EXISTS recovery_ledger_effect_update
+    AFTER UPDATE OF state ON effects BEGIN
+     UPDATE recovery_ledger SET
+      prepared_count=prepared_count+CASE WHEN NEW.state='prepared' THEN 1 ELSE 0 END-CASE WHEN OLD.state='prepared' THEN 1 ELSE 0 END,
+      uncertain_count=uncertain_count+CASE WHEN NEW.state='in_doubt' THEN 1 ELSE 0 END-CASE WHEN OLD.state='in_doubt' THEN 1 ELSE 0 END
+     WHERE tenant=NEW.tenant AND run=NEW.run;
+    END;
+   CREATE TRIGGER IF NOT EXISTS recovery_ledger_effect_delete
+    AFTER DELETE ON effects BEGIN
+     UPDATE recovery_ledger SET
+      prepared_count=prepared_count-CASE WHEN OLD.state='prepared' THEN 1 ELSE 0 END,
+      uncertain_count=uncertain_count-CASE WHEN OLD.state='in_doubt' THEN 1 ELSE 0 END
+     WHERE tenant=OLD.tenant AND run=OLD.run;
+    END;
    CREATE TABLE IF NOT EXISTS budget(tenant TEXT NOT NULL,run TEXT NOT NULL,
     capacity INTEGER NOT NULL CHECK(typeof(capacity)='integer' AND capacity>=0),
     free INTEGER NOT NULL CHECK(typeof(free)='integer' AND free>=0 AND free<=capacity),
@@ -202,7 +259,7 @@ int wf_activate(wf_store *s,const char *t,const char *r,const char *rev,
   if(sqlite3_step(q.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
   int64_t e=sqlite3_column_int64(q.get(),0),v=sqlite3_column_int64(q.get(),1);
   q.reset();
-  int room=drain_headroom(s,t,r,v,0);if(room)return room;
+  int room=drain_headroom(s,t,r,e,v,0);if(room)return room;
   if(!tx.commit())return WF_STORAGE_ERROR;
   *epoch=e;*version=v;return WF_OK;
 }
@@ -214,7 +271,7 @@ int wf_set_budget(wf_store *s,const char *t,const char *r,const char *rev,
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
   int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
-  int room=drain_headroom(s,t,r,version,1);if(room)return room;
+  int room=drain_headroom(s,t,r,epoch,version,1);if(room)return room;
   auto p=prepare(s,"INSERT INTO budget(tenant,run,capacity,free) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM effects WHERE tenant=? AND run=?)");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);bind(p.get(),3,capacity);bind(p.get(),4,capacity);bind(p.get(),5,t);bind(p.get(),6,r);
@@ -237,7 +294,7 @@ static int accept_impl(wf_store *s,const char *t,const char *r,const char *rev,
   int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
   // Admission costs one version, adds two drain operations, and leaves one
   // spare activation. Further activations may use only surplus headroom.
-  int room=drain_headroom(s,t,r,version,4);if(room)return room;
+  int room=drain_headroom(s,t,r,epoch,version,4);if(room)return room;
   auto budget=prepare(s,"SELECT free FROM budget WHERE tenant=? AND run=?");
   if(!budget)return WF_STORAGE_ERROR;
   bind(budget.get(),1,t);bind(budget.get(),2,r);
@@ -359,10 +416,31 @@ int wf_finish(wf_store *s,const char *t,const char *r,const char *rev,
   if(sqlite3_step(c.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
   int64_t all=sqlite3_column_int64(c.get(),0),done=sqlite3_column_int64(c.get(),1);
   c.reset();if(all<=0 || all!=done)return WF_FENCED;
+  auto ledger=prepare(s,"SELECT prepared_count,uncertain_count,terminal_credits,generation,version FROM recovery_ledger WHERE tenant=? AND run=?");
+  if(!ledger)return WF_STORAGE_ERROR;
+  bind(ledger.get(),1,t);bind(ledger.get(),2,r);
+  if(sqlite3_step(ledger.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  for(int i=0;i<5;i++)if(sqlite3_column_type(ledger.get(),i)!=SQLITE_INTEGER)return WF_STORAGE_ERROR;
+  if(sqlite3_column_int64(ledger.get(),0)!=0 || sqlite3_column_int64(ledger.get(),1)!=0 ||
+     sqlite3_column_int64(ledger.get(),2)!=1 || sqlite3_column_int64(ledger.get(),3)!=epoch ||
+     sqlite3_column_int64(ledger.get(),4)!=version)return WF_STORAGE_ERROR;
+  ledger.reset();
   auto p=prepare(s,"UPDATE workflow SET phase='finished',version=version+1 WHERE tenant=? AND run=?");
   if(!p)return WF_STORAGE_ERROR;
   bind(p.get(),1,t);bind(p.get(),2,r);if(step_done(p.get()))return WF_STORAGE_ERROR;
-  p.reset();if(!tx.commit())return WF_STORAGE_ERROR;
+  p.reset();
+  // Verify the trigger consumed the terminal credit and mirrored the final
+  // version before committing. Missing/damaged triggers fail closed.
+  auto verify_ledger=prepare(s,"SELECT prepared_count,uncertain_count,terminal_credits,generation,version FROM recovery_ledger WHERE tenant=? AND run=?");
+  if(!verify_ledger)return WF_STORAGE_ERROR;
+  bind(verify_ledger.get(),1,t);bind(verify_ledger.get(),2,r);
+  if(sqlite3_step(verify_ledger.get())!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  for(int i=0;i<5;i++)if(sqlite3_column_type(verify_ledger.get(),i)!=SQLITE_INTEGER)return WF_STORAGE_ERROR;
+  if(sqlite3_column_int64(verify_ledger.get(),0)!=0 || sqlite3_column_int64(verify_ledger.get(),1)!=0 ||
+     sqlite3_column_int64(verify_ledger.get(),2)!=0 || sqlite3_column_int64(verify_ledger.get(),3)!=epoch ||
+     sqlite3_column_int64(verify_ledger.get(),4)!=version+1)return WF_STORAGE_ERROR;
+  verify_ledger.reset();
+  if(!tx.commit())return WF_STORAGE_ERROR;
   *new_version=version+1;return WF_OK;
 }
 int wf_inspect_budget(wf_store *s,const char *t,const char *r,const char *rev,
