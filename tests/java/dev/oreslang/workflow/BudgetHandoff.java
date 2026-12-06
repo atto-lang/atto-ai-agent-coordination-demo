@@ -16,12 +16,12 @@ public final class BudgetHandoff {
                 case "set_budget" -> phase.equals("claim")&&"5".equals(c.outcome());
                 case "accept_budgeted_step" -> phase.equals("claim")&&"3".equals(c.outcome())&&"a".equals(c.step())&&"ma".equals(c.messageId())&&"ka".equals(c.effectKey())&&D.equals(c.digest());
                 case "claim_dispatch" -> phase.equals("claim")&&"a".equals(c.step())&&"ka".equals(c.effectKey())&&D.equals(c.digest());
-                case "reconcile" -> phase.equals("settle")&&"a".equals(c.step());
+                case "reconcile" -> (phase.equals("settle")||phase.equals("race"))&&"a".equals(c.step());
                 default -> false;
             };
         }
         public boolean verifyReceipt(Receipt r){
-            return phase.equals("settle")&&T.equals(r.tenant())&&R.equals(r.run())&&V.equals(r.revision())&&"a".equals(r.step())&&"ka".equals(r.effectKey())&&D.equals(r.digest())&&outcome.equals(r.outcome())&&"receipt-a".equals(r.receipt());
+            return (phase.equals("settle")||phase.equals("race"))&&T.equals(r.tenant())&&R.equals(r.run())&&V.equals(r.revision())&&"a".equals(r.step())&&"ka".equals(r.effectKey())&&D.equals(r.digest())&&outcome.equals(r.outcome())&&"receipt-a".equals(r.receipt());
         }
     }
     static void require(boolean b){if(!b)throw new AssertionError("handoff invariant");}
@@ -38,9 +38,17 @@ public final class BudgetHandoff {
                 System.out.println("CLAIMED "+l.epoch()+" "+v);System.out.flush();
                 Thread.sleep(60000);throw new AssertionError("expected supervisor kill");
             }
-            if(phase.equals("settle")){
+            if((phase.equals("settle")||phase.equals("race"))){
                 long epoch=Long.parseLong(a[3]),version=Long.parseLong(a[4]);
-                snapshot(s,2,3,0);var l=s.activate(T,R,V,epoch);
+                snapshot(s,2,3,0);
+                boolean race=phase.equals("race");
+                if(race){
+                    System.out.println("READY");System.out.flush();
+                    require("GO".equals(new java.io.BufferedReader(new java.io.InputStreamReader(System.in)).readLine()));
+                }
+                Lease l;
+                try {l=s.activate(T,R,V,epoch);}
+                catch(StorageException e){if(race&&e.status==FENCED){System.out.println("RACE_FENCED");return;}throw e;}
                 require(l.epoch()==epoch+1);
                 expect(UNAUTHORIZED,()->s.claimDispatch(T,R,V,l.epoch(),l.version(),"a","ka",D));
                 expect(FENCED,()->s.reconcile(T,R,V,epoch,version,"a",outcome,"receipt-a"));
