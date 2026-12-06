@@ -301,7 +301,7 @@ static void recovery_ledger_persists_and_migrates(){
   done.reopen();ledger(done,0,0,done.e,done.v,0);
   CHECK(wf_activate(done.s,"tenant","run",rev,done.e,&done.e,&done.v)==WF_FENCED);
  }
- std::cout<<"NATIVE_PERSISTENT_RECOVERY_LEDGER_PASS transitions=5 migration=1 tamper_denied=1\n";
+ std::cout<<"NATIVE_PERSISTENT_RECOVERY_LEDGER_PASS migration=1 persistence=1 tamper_denied=1 terminal_consumed=1 trigger_loss_denied=1\n";
 }
 static void admission_rollback(){
  const char* triggers[]={
