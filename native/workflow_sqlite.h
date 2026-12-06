@@ -54,6 +54,13 @@ int wf_retire_unused_budget(wf_store *, const char *tenant, const char *parent,
   const char *parent_revision,int64_t parent_epoch,int64_t parent_version,
   const char *child,const char *child_revision,int64_t child_epoch,int64_t child_version,
   int64_t amount,int64_t *next_parent_version,int64_t *next_child_version);
+// Retire a drained allocation even if partially spent. Return only free credits;
+// retain child historical spent capacity and roll spent into parent accounting.
+// Distinct authorization action; amount is original allocation, not refund.
+int wf_retire_drained_budget(wf_store *, const char *tenant, const char *parent,
+  const char *parent_revision,int64_t parent_epoch,int64_t parent_version,
+  const char *child,const char *child_revision,int64_t child_epoch,int64_t child_version,
+  int64_t amount,int64_t *next_parent_version,int64_t *next_child_version);
 int wf_accept_budgeted_step(wf_store *, const char *tenant, const char *run,
   const char *revision, int64_t epoch, int64_t version, const char *step,
   const char *message_id, const char *effect_key, const char *digest,
