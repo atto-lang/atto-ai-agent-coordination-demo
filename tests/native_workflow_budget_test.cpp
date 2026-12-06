@@ -286,8 +286,8 @@ static void recovery_ledger_persists_and_migrates(){
  CHECK(out==-77&&f.v==before);
  // Terminal credit is consumed exactly once when all effects are committed.
  {
-  Fixture done(3);CHECK(done.reserve("a","ma","ka",1)==WF_OK);
-  CHECK(done.claim("a","ka")==WF_OK);CHECK(done.settle("a","committed","rb")==WF_OK);
+  Fixture done(3);CHECK(done.reserve("b","mb","kb",1)==WF_OK);
+  CHECK(done.claim("b","kb")==WF_OK);CHECK(done.settle("b","committed","rb")==WF_OK);
   int64_t result=-77;
   inject(done,"UPDATE recovery_ledger SET terminal_credits=0");
   CHECK(wf_finish(done.s,"tenant","run",rev,done.e,done.v,&result)==WF_STORAGE_ERROR);
