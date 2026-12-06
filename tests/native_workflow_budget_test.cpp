@@ -17,13 +17,13 @@ struct Ctx { bool allow=true,verify=true; std::string amount="",child="",child_e
 static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *step,const char *,const char *d,const char *msg,const char *out,const char *receipt) {
  auto &c=*static_cast<Ctx*>(ptr);
  if(!c.allow)return 0;
- if(!strcmp(act,"delegate_budget")||!strcmp(act,"retire_unused_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
+ if(!strcmp(act,"delegate_budget")||!strcmp(act,"retire_unused_budget")||!strcmp(act,"retire_drained_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
  if(!strcmp(act,"set_budget")||!strcmp(act,"accept_budgeted_step"))return out&&c.amount==out;
  return 1;
 }
 static int verify(void *ptr,const char *t,const char *r,const char *v,const char *step,const char *key,const char *d,const char *out,const char *receipt){
  auto &c=*static_cast<Ctx*>(ptr);
- return c.verify&&!strcmp(t,"tenant")&&!strcmp(r,"run")&&!strcmp(v,rev)&&!strcmp(d,digest)&&
+ return c.verify&&!strcmp(t,"tenant")&&(!strcmp(r,"run")||!strcmp(r,"child")||!strcmp(r,"grandchild"))&&!strcmp(v,rev)&&!strcmp(d,digest)&&
  ((!strcmp(step,"a")&&!strcmp(key,"ka")&&!strcmp(out,"not_applied")&&!strcmp(receipt,"ra"))||
  (!strcmp(step,"b")&&!strcmp(key,"kb")&&!strcmp(out,"committed")&&!strcmp(receipt,"rb")));
 }
@@ -311,6 +311,44 @@ static void retire_rollback(){
  CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,3)==WF_OK);
  f.snapshot(3,3,0,0);child_snapshot(f,"child",0,0,0,0);
 }
+
+static int retire_drained(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
+ f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
+ return wf_retire_drained_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
+}
+static void spent_retirement(){
+ Fixture f(7);int64_t ce=0,cv=0,ge=0,gv=0;
+ create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,6)==WF_OK);
+ CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_OK);
+ f.c.amount="2";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"b","mb","kb",digest,2,&gv)==WF_OK);
+ CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
+ CHECK(wf_claim_dispatch(f.s,"tenant","grandchild",rev,ge,gv,"b","kb",digest,&gv)==WF_OK);
+ CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
+ CHECK(wf_reconcile(f.s,"tenant","grandchild",rev,ge,gv,"b","committed","rb",&gv)==WF_OK);
+ CHECK(wf_finish(f.s,"tenant","grandchild",rev,ge,gv,&gv)==WF_FENCED);
+ CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
+ CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_FENCED);
+ const char* trigger="CREATE TRIGGER test_abort BEFORE INSERT ON budget_retired_spend BEGIN SELECT RAISE(ABORT,'test fault'); END";
+ inject(f,trigger);auto old=cv,oldg=gv;
+ CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)!=WF_OK);
+ CHECK(cv==old&&gv==oldg);f.reopen();child_snapshot(f,"child",6,2,4,0);child_snapshot(f,"grandchild",4,2,0,2);
+ inject(f,"DROP TRIGGER test_abort");
+ CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_OK);
+ child_snapshot(f,"grandchild",2,0,0,2);child_snapshot(f,"child",6,4,0,2);
+ CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_OK);
+ f.reopen();f.snapshot(7,5,0,2);child_snapshot(f,"child",2,0,0,2);
+ CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_FENCED);
+}
+static void finish_with_active_child(){
+ Fixture f(5);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
+ CHECK(f.reserve("b","mb","kb",2)==WF_OK);CHECK(f.claim("b","kb")==WF_OK);CHECK(f.settle("b","committed","rb")==WF_OK);
+ CHECK(wf_finish(f.s,"tenant","run",rev,f.e,f.v,&f.v)==WF_FENCED);
+ CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
+ CHECK(wf_finish(f.s,"tenant","run",rev,f.e,f.v,&f.v)==WF_OK);
+ f.snapshot(5,3,0,2);
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
@@ -324,4 +362,6 @@ int main(){try{
  std::cout<<"NATIVE_WORKFLOW_DELEGATION_PASS rollback_boundaries=2 depth=2\n";
  retirement();retire_rollback();
  std::cout<<"NATIVE_WORKFLOW_RETIRE_PASS rollback_boundaries=3 depth=2\n";
+ spent_retirement();finish_with_active_child();
+ std::cout<<"NATIVE_WORKFLOW_SPENT_RETIRE_PASS rollback_boundaries=1 depth=2\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
