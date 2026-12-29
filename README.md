@@ -23,9 +23,22 @@ All eight source actors are declared with `define isolated actor Name as ... end
 
 Nine additional native userland actors live under `src/memory/`: ingestion, extraction, verification, consolidation, indexing, retrieval, branch-head invalidation, context assembly, and an external-checkpoint manifest.
 
-This subsystem tracks **untrusted observations separately from verified facts**, supports exact Git-revision-scoped reads and now quarantines context **reference manifests only** rather than assembling excerpts from unverified token estimates, and records externally persisted checkpoint references. **It does not yet implement persistent storage, authenticated network routing, signed evidence enforcement at native model ingress, actual tokenization, LLM extraction, atomic cross-actor updates, or runtime recovery.**
+This subsystem tracks **untrusted observations separately from verified facts**, supports exact Git-revision-scoped reads and bounded context packages, and records externally persisted checkpoint references. **It does not yet implement persistent storage, authenticated network routing, actual tokenization, LLM extraction, atomic cross-actor updates, or runtime recovery.**
 
-The legacy native context `add(...estimated_tokens)` API has been removed; `selected_excerpts` fails closed. This intentionally breaks old callers until an authenticated host adapter and verified native compiler are available. Read [the memory-pipeline architecture](docs/MEMORY_PIPELINE.md) and the [native guest acceptance matrix](tests/memory-guest-acceptance.md). The source-only checks live in `tests/memory-source-contracts.test.mjs` and run alongside the existing graph contracts and JS reference models.
+Read [the memory-pipeline architecture](docs/MEMORY_PIPELINE.md) and the [native guest acceptance matrix](tests/memory-guest-acceptance.md). The source-only checks live in `tests/memory-source-contracts.test.mjs` and run alongside the existing graph contracts and JS reference models.
+
+## Agent operating-runtime graph contracts
+
+Four isolated-actor prototypes under `src/runtime/` extend the **actor graph** and **execution graph** while reusing `KnowledgeGraphActor` as a knowledge-graph shard and `DecisionTreeActor` / `DecisionGateActor` for deterministic decisions:
+
+| Actor | Purpose |
+| --- | --- |
+| `ActorRouteDirectoryActor` | Stable logical names, incarnation/generation/route-epoch-pinned placement hints |
+| `ExecutionGraphActor` | Bounded dependency DAG, parallel ready nodes, fan-in, revision-checked transitions |
+| `WorkflowEffectLedgerActor` | One-time effect preparation, dispatched/unknown status, explicit external reconciliation |
+| `StepRunActor` | Single-run step phases, CAS fencing, 1–8 attempts, unique keys, in-doubt freeze |
+
+The graph/placement model is **not** a distributed actor transport; workflow effect bookkeeping is **not** durable storage, exactly-once delivery or tool execution. See [the actor/runtime architecture](docs/AGENT_RUNTIME_ARCHITECTURE.md) and [native runtime acceptance matrix](tests/actor-runtime-acceptance.md).
 
 ## Example: repository intelligence graph
 
@@ -57,10 +70,10 @@ demo checkout's exact Git HEAD. Set it with:
 export ORESLANG_DEMO_SHA="$(git rev-parse HEAD)"
 ```
 
-It invokes the compiler's real `--check` mode on all eight actor files
-plus **two** guest fixtures, and also requires the Java type checker to reject
+It invokes the compiler's real `--check` mode on all 23 actor files
+plus **three** guest fixtures, and also requires the Java type checker to reject
 an intentionally invalid `ActorMail<String>` send with a targeted diagnostic.
-The two executed guests must both match byte-exact output oracles. A clean,
+All three executed guests must match byte-exact output oracles. A clean,
 built compiler and dependencies remain prerequisites. See the acceptance doc
 for Maven build commands. The latest hosted CI job still has no executing
 steps, so this gate is **committed but not yet executed against Java**.
@@ -117,6 +130,119 @@ the execution worker. This tests one direct hop, not the proposed
 The exact expected stdout is `evidence-ready|approved|executed`. The Java
 guest launcher has **not yet run** on the new fixture. Source-only checks do
 not establish mailbox correctness, physical isolation or end-to-end recovery.
+
+## Step Functions alignment (native execution pending)
+
+The private [step-function demo](https://github.com/ores-truffle-oreslang/oreslang-step-function-demo)
+uses native Oreslang fixtures for guarded start/completion, bounded retries,
+early cancellation, explicit branching, parallel fan-out/join and preview-only
+review. Those fixtures are *not* a durable engine or verified native guest pass.
+
+This branch adds a sealed `StepRunActor` with tenant/run/step identity,
+activation epoch, compare-and-set version, unique attempt keys and bounded
+retry count. An **uncertain** effect cannot be retried or cancelled until an
+authenticated external reconciler determines the outcome; the actor itself
+cannot authenticate receipt strings. `ExecutionGraphActor.cancel_blocked`
+propagates failed/cancelled prerequisites only to **pending** successors.
+
+`tests/guest/step_agent_flow.ores` is a third, older-syntax native guest
+fixture that rejects premature completion, foreign-run and duplicate-start
+mail, then routes research/review to a **preview-only** worker. It never
+authorizes real publishing. Its exact oracle is
+`agent-step:preview-complete`. Both the standalone
+`scripts/run-step-native-guest.mjs` and the combined native gate must
+execute the actual pinned Java compiler and exact stdout; Node structural
+checks do not establish that execution.
+
+See [Step Functions integration audit and acceptance gates](docs/STEP_FUNCTION_ALIGNMENT_20261029.md).
+
+## Native SQLite host storage driver (draft, Oreslang linking pending)
+
+A C++17 native SQLite adapter now implements real WAL-backed
+`create_run`, epoch fencing, atomic inbox/outbox admission, one-shot
+`prepared -> in_doubt` claims, externally verified reconciliation and
+terminal completion. It is accompanied by a stable C ABI, an **unimplemented**
+Oreslang `WorkflowDurableStorage` contract and an independent Linux native
+build/test gate.
+
+**Seven real host-native SQLite tests passed**, including `SIGKILL` before
+dispatch and after a simulated remote commit, two competing OS processes,
+same-handle thread fencing, and validation under ASan/UBSan. No Node.js
+workflow engine is used in this native driver. It still does **not** link
+to the Oreslang compiler/runtime, persist live Oreslang actor snapshots,
+authenticate real external tool receipts or constitute a distributed lease.
+
+See [Native workflow storage adapter and test evidence](docs/NATIVE_WORKFLOW_STORAGE_ADAPTER.md).
+
+## Transactional inbox/outbox and native protocol (draft)
+
+The new `WorkflowInboxOutboxActor` is **pure Oreslang source**, with
+sealed in-memory state, version/epoch fencing and unique message, step,
+effect and receipt IDs. Its `prepared → in_doubt → committed/not_applied`
+protocol is implemented as an experimental **Node SQLite reference** using
+one transaction for inbox+outbox admission and a second durable, one-shot
+claim before external dispatch. Recovery never automatically resends an
+`in_doubt` effect.
+
+The local Node 22 suite passed **17/17** tests, including real subprocess
+`SIGKILL` before dispatch and after a simulated external effect, plus a
+two-process claim race. It also verifies external receipts **outside the
+SQLite writer lock**, then rechecks epoch/version and effect identity
+atomically before settlement. The provider is a test fixture; this does
+**not** constitute a real remote provider, distributed durable execution
+or native actor restart.
+
+The complete native compiler manifest now includes **at least 23 actors**
+(8 core, 9 memory, 6 runtime), three guest programs and a targeted
+negative mailbox-type fixture. The inbox/outbox actor has **not** been
+compiled, and the storage adapter is not yet connected to Oreslang.
+
+Read [Transactional inbox/outbox security and recovery gates](docs/TRANSACTIONAL_INBOX_OUTBOX.md).
+
+## Authenticated local workflow control (reference only)
+
+A further hardening step adds HMAC-SHA256, short-lived, action-scoped
+capabilities for the Node SQLite supervisor. `create_run`, `activate`,
+`prepare_effect`, `reconcile`, `finish` and `inspect` require
+a signed tenant/run/revision scope; activation must also match the current
+stored epoch. Existing DB symlinks and insecure permissions are rejected.
+
+**10/10 local Node 22 tests pass**, including a real two-process
+activation race (one winner, one fenced loser), and a subprocess
+`SIGKILL` after a simulated external effect commit. This remains a
+single-host, experimental **reference**; the signing issuer belongs in an
+independently authenticated control plane and receipt verification is
+not yet integrated with a real provider. Native Oreslang actor execution
+and durable restart remain unverified.
+
+See [Capability Fencing: security contract, evidence and limitations](docs/WORKFLOW_CAPABILITY_FENCING.md).
+
+## Workflow Supervisor and durable recovery reference (draft)
+
+A new `WorkflowSupervisorActor` models bounded child-step admission, exact
+tenant/run/revision/generation/epoch/CAS fencing, completion receipts and
+in-doubt outcomes. It is a **sealed in-memory Oreslang actor protocol**.
+It has no direct storage integration, authenticated tool dispatcher or
+supervisor restart implementation yet.
+
+The separate `reference/sqlite-supervisor.mjs` (experimental Node 22
+`node:sqlite`) persists prepared effect intents in a local SQLite WAL and
+enforces activation/version checks. Its five executed local tests include a
+real subprocess SIGKILL **after a simulated external effect commits and
+before local acknowledgment**; recovery queries an authoritative fixture
+receipt and does not resend the effect. This is **not** a live Oreslang
+test, a real third-party provider, a production authenticated lease or
+multi-host exactly-once guarantee. See
+[Durable supervisor implementation and recovery limitations](docs/DURABLE_WORKFLOW_SUPERVISOR.md).
+
+Full native acceptance now discovers **at least 23** actor sources (8 core,
+9 memory, 5 runtime), 3 guest programs, and 1 expected negative mailbox
+typecheck; the new supervisor is a compiler-check target, **not** a fourth
+executed supervisor guest.
+
+## Native compiler gate across all actors
+
+With an independently authorized, clean and built Java/Graal compiler checkout, set `ORESLANG_COMPILER_ROOT` and exact `ORESLANG_COMPILER_SHA`, then run `node scripts/check-native-actors.mjs`. It discovers the eight core, nine memory and five runtime actors, checks their source hashes and compiles each with `OresMain --check`, alongside guest fixtures. This gate is **not yet executed**, and a successful parse/typecheck would still not prove guest behavior or durability.
 
 ## Validation
 
