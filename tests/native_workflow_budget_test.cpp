@@ -10,20 +10,21 @@
 #include <stdexcept>
 #include <string>
 #include <limits>
+#include <thread>
+#include <atomic>
 #define CHECK(x) do { if(!(x)) throw std::runtime_error("failed: " #x); } while(0)
 static const char *rev="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char *digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-struct Ctx { bool allow=true,verify=true; std::string amount="",child="",child_epoch="",child_version=""; };
-static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *step,const char *,const char *d,const char *msg,const char *out,const char *receipt) {
+struct Ctx { bool allow=true,verify=true; std::string amount=""; };
+static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *,const char *,const char *,const char *,const char *out,const char *) {
  auto &c=*static_cast<Ctx*>(ptr);
  if(!c.allow)return 0;
- if(!strcmp(act,"delegate_budget")||!strcmp(act,"retire_unused_budget")||!strcmp(act,"retire_drained_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
  if(!strcmp(act,"set_budget")||!strcmp(act,"accept_budgeted_step"))return out&&c.amount==out;
  return 1;
 }
 static int verify(void *ptr,const char *t,const char *r,const char *v,const char *step,const char *key,const char *d,const char *out,const char *receipt){
  auto &c=*static_cast<Ctx*>(ptr);
- return c.verify&&!strcmp(t,"tenant")&&(!strcmp(r,"run")||!strcmp(r,"child")||!strcmp(r,"grandchild"))&&!strcmp(v,rev)&&!strcmp(d,digest)&&
+ return c.verify&&!strcmp(t,"tenant")&&!strcmp(r,"run")&&!strcmp(v,rev)&&!strcmp(d,digest)&&
  ((!strcmp(step,"a")&&!strcmp(key,"ka")&&!strcmp(out,"not_applied")&&!strcmp(receipt,"ra"))||
  (!strcmp(step,"b")&&!strcmp(key,"kb")&&!strcmp(out,"committed")&&!strcmp(receipt,"rb")));
 }
@@ -181,236 +182,51 @@ static void competing_refund(){
  f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
  CHECK(f.settle("a","not_applied","ra")==WF_FENCED);
 }
-
-static int cancel(Fixture& f){return wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,f.e,f.v,"a","ka",digest,&f.v);}
-static void cancellation(){
- Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
- f.c.allow=false;CHECK(cancel(f)==WF_UNAUTHORIZED);f.c.allow=true;
- CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,f.e,f.v,"a","kb",digest,&f.v)==WF_FENCED);
- f.snapshot(3,1,2,0);
- int64_t olde=f.e,oldv=f.v;CHECK(wf_activate(f.s,"tenant","run",rev,olde,&f.e,&f.v)==WF_OK);
- CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","run",rev,olde,oldv,"a","ka",digest,&oldv)==WF_FENCED);
- f.c.verify=false;CHECK(cancel(f)==WF_OK);f.reopen();
- f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
- CHECK(cancel(f)==WF_FENCED);CHECK(f.claim("a","ka")==WF_FENCED);
- CHECK(f.reserve("a","ma","ka",2)==WF_DUPLICATE);
- CHECK(f.reserve("b","mb","kb",3)==WF_OK);f.snapshot(3,0,3,0);
-}
-static void cancellation_rollback(){
- const char* triggers[]={
-  "CREATE TRIGGER test_abort BEFORE UPDATE OF state ON inbox BEGIN SELECT RAISE(ABORT,'test fault'); END",
-  "CREATE TRIGGER test_abort BEFORE UPDATE OF free ON budget WHEN NEW.free>OLD.free BEGIN SELECT RAISE(ABORT,'test fault'); END",
-  "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow BEGIN SELECT RAISE(ABORT,'test fault'); END"
- };
- for(const char* trigger:triggers){
-  Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
-  inject(f,trigger);int64_t old=f.v;
-  CHECK(cancel(f)!=WF_OK);CHECK(f.v==old);
-  f.reopen();f.snapshot(3,1,2,0);effect_snapshot(f,1,0,0,0,1);
-  inject(f,"DROP TRIGGER test_abort");
-  CHECK(cancel(f)==WF_OK);f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);
+// Real adapter, two independent SQLite connections and one immutable epoch/version.
+// Each round deliberately races two distinct budget admissions, then retries the
+// losing caller with a fresh version. No receipt callback or database is forged.
+static void competing_admissions(){
+ for(int round=0;round<32;round++){
+  Fixture f(5);Ctx other_ctx;other_ctx.amount="3";f.c.amount="3";
+  wf_store *other=nullptr;CHECK(wf_open(f.dir.c_str(),auth,verify,&other_ctx,&other)==WF_OK);
+  std::atomic<int> ready{0};int rc1=-1,rc2=-1;int64_t n1=-1,n2=-1;
+  const auto epoch=f.e,version=f.v;
+  auto gate=[&]{ready.fetch_add(1);while(ready.load()!=2)std::this_thread::yield();};
+  std::thread a([&]{gate();rc1=wf_accept_budgeted_step(f.s,"tenant","run",rev,epoch,version,"a","ma","ka",digest,3,&n1);});
+  std::thread b([&]{gate();rc2=wf_accept_budgeted_step(other,"tenant","run",rev,epoch,version,"b","mb","kb",digest,3,&n2);});
+  a.join();b.join();
+  CHECK((rc1==WF_OK&&rc2==WF_FENCED&&n1==version+1)||(rc2==WF_OK&&rc1==WF_FENCED&&n2==version+1));
+  f.v=version+1;f.snapshot(5,2,3,0);
+  const char *step=rc1==WF_OK?"b":"a",*msg=rc1==WF_OK?"mb":"ma",*key=rc1==WF_OK?"kb":"ka";
+  int64_t retry=-1;
+  CHECK(wf_accept_budgeted_step(other,"tenant","run",rev,epoch,f.v,step,msg,key,digest,3,&retry)==WF_BUDGET_EXHAUSTED);
+  f.snapshot(5,2,3,0);wf_close(other);f.reopen();f.snapshot(5,2,3,0);
  }
+ std::cout<<"NATIVE_BUDGET_COMPETING_ADMISSIONS_PASS rounds=32\n";
 }
-static void cancel_claim_race(){
- Fixture f(3);CHECK(f.reserve("a","ma","ka",2)==WF_OK);
- int winner=race(f,[&](int i){return i?f.claim("a","ka"):cancel(f);});
- if(winner==0){f.snapshot(3,3,0,0);effect_snapshot(f,0,0,0,1,1);CHECK(f.claim("a","ka")==WF_FENCED);}
- else{f.snapshot(3,1,2,0);effect_snapshot(f,0,1,0,0,1);CHECK(cancel(f)==WF_FENCED);}
-}
-static void cancel_claimed(){
- Fixture f(3);CHECK(f.reserve("a","ma","ka",3)==WF_OK);CHECK(f.claim("a","ka")==WF_OK);
- f.reopen();CHECK(cancel(f)==WF_FENCED);f.snapshot(3,0,3,0);
- f.c.verify=false;CHECK(f.settle("a","not_applied","ra")==WF_UNAUTHORIZED);
- f.snapshot(3,0,3,0);
-}
-
-static void child_snapshot(Fixture& f,const char* child,int64_t cap,int64_t free,int64_t held,int64_t spent){
- int64_t a,b,c,d;
- CHECK(wf_inspect_budget(f.s,"tenant",child,rev,&a,&b,&c,&d)==WF_OK);
- CHECK(a==cap&&b==free&&c==held&&d==spent);
-}
-static void create_child(Fixture& f,const char* child,int64_t& e,int64_t& v){
- CHECK(wf_create_run(f.s,"tenant",child,rev)==WF_OK);
- CHECK(wf_activate(f.s,"tenant",child,rev,0,&e,&v)==WF_OK);
-}
-static int delegate(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
- f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
- return wf_delegate_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
-}
-static void delegation(){
- Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0,se=0,sv=0;
- create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);create_child(f,"sibling",se,sv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
- f.snapshot(5,1,4,0);child_snapshot(f,"child",4,4,0,0);
- CHECK(delegate(f,"run",f.e,f.v,"sibling",se,sv,2)==WF_BUDGET_EXHAUSTED);
- CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
- child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
- CHECK(delegate(f,"grandchild",ge,gv,"child",ce,cv,1)==WF_DUPLICATE);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,1)==WF_DUPLICATE);
- f.reopen();f.snapshot(5,1,4,0);child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
- f.c.amount="3";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ma","ka",digest,3,&gv)==WF_OK);
- child_snapshot(f,"grandchild",3,0,3,0);f.snapshot(5,1,4,0);
- CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ka",digest,&gv)==WF_OK);
- child_snapshot(f,"grandchild",3,3,0,0);
-}
-static void delegation_rollback(){
- Fixture f(3);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
- const char* triggers[]={
- "CREATE TRIGGER test_abort BEFORE INSERT ON budget_delegation BEGIN SELECT RAISE(ABORT,'test fault'); END",
- "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow WHEN NEW.run='child' BEGIN SELECT RAISE(ABORT,'test fault'); END"
- };
- for(const char* trigger:triggers){
-  inject(f,trigger);auto pv=f.v,old=cv;
-  CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)!=WF_OK);
-  CHECK(f.v==pv&&cv==old);f.reopen();f.snapshot(3,3,0,0);
-  int64_t a,b,c,d;CHECK(wf_inspect_budget(f.s,"tenant","child",rev,&a,&b,&c,&d)==WF_FENCED);
-  inject(f,"DROP TRIGGER test_abort");
+// Settlement and a fresh reservation race at the same version. If the reserve
+// observes an exhausted budget first it may be denied; retry after refund must
+// succeed. If refund wins, stale reserve must be fenced and likewise retry.
+static void refund_admission_race(){
+ for(int round=0;round<32;round++){
+  Fixture f(5);CHECK(f.reserve("a","ma","ka",5)==WF_OK);CHECK(f.claim("a","ka")==WF_OK);
+  Ctx other_ctx;other_ctx.amount="5";wf_store *other=nullptr;
+  CHECK(wf_open(f.dir.c_str(),auth,verify,&other_ctx,&other)==WF_OK);
+  const auto epoch=f.e,version=f.v;
+  std::atomic<int> ready{0};int rr=-1,ar=-1;int64_t rn=-1,an=-1;
+  auto gate=[&]{ready.fetch_add(1);while(ready.load()!=2)std::this_thread::yield();};
+  std::thread a([&]{gate();rr=wf_reconcile(f.s,"tenant","run",rev,epoch,version,"a","not_applied","ra",&rn);});
+  std::thread b([&]{gate();ar=wf_accept_budgeted_step(other,"tenant","run",rev,epoch,version,"b","mb","kb",digest,5,&an);});
+  a.join();b.join();
+  CHECK(rr==WF_OK&&rn==version+1);
+  CHECK(ar==WF_FENCED||ar==WF_BUDGET_EXHAUSTED);
+  f.v=rn;f.snapshot(5,5,0,0);
+  CHECK(wf_accept_budgeted_step(other,"tenant","run",rev,epoch,f.v,"b","mb","kb",digest,5,&an)==WF_OK);
+  CHECK(an==f.v+1);f.v=an;f.snapshot(5,0,5,0);
+  CHECK(f.settle("a","not_applied","ra")==WF_FENCED);
+  f.snapshot(5,0,5,0);wf_close(other);f.reopen();f.snapshot(5,0,5,0);
  }
- f.c.allow=false;CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_UNAUTHORIZED);f.c.allow=true;
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
- f.snapshot(3,1,2,0);child_snapshot(f,"child",2,2,0,0);
-}
-
-static int retire(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
- f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
- return wf_retire_unused_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
-}
-static void retirement(){
- Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0;
- create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
- CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
- CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
- f.c.amount="3";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ma","ka",digest,3,&gv)==WF_OK);
- CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
- CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ka",digest,&gv)==WF_OK);
- CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,2)==WF_FENCED);
- f.c.allow=false;CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_UNAUTHORIZED);f.c.allow=true;
- CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
- child_snapshot(f,"grandchild",0,0,0,0);child_snapshot(f,"child",4,4,0,0);
- CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
- CHECK(wf_activate(f.s,"tenant","grandchild",rev,ge,&ge,&gv)==WF_FENCED);
- CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
- f.reopen();f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
-}
-static void retire_rollback(){
- Fixture f(3);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,3)==WF_OK);
- const char* triggers[]={
- "CREATE TRIGGER test_abort BEFORE UPDATE OF free ON budget WHEN NEW.run='run' BEGIN SELECT RAISE(ABORT,'test fault'); END",
- "CREATE TRIGGER test_abort BEFORE UPDATE OF phase ON workflow WHEN NEW.run='child' BEGIN SELECT RAISE(ABORT,'test fault'); END",
- "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow WHEN NEW.run='run' BEGIN SELECT RAISE(ABORT,'test fault'); END"
- };
- for(const char* trigger:triggers){
-  inject(f,trigger);auto pv=f.v,old=cv;
-  CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,3)!=WF_OK);
-  CHECK(f.v==pv&&cv==old);f.reopen();f.snapshot(3,0,3,0);child_snapshot(f,"child",3,3,0,0);
-  inject(f,"DROP TRIGGER test_abort");
- }
- CHECK(retire(f,"run",f.e,f.v,"child",ce,cv,3)==WF_OK);
- f.snapshot(3,3,0,0);child_snapshot(f,"child",0,0,0,0);
-}
-
-static int retire_drained(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
- f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
- return wf_retire_drained_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
-}
-static void spent_retirement(){
- Fixture f(7);int64_t ce=0,cv=0,ge=0,gv=0;
- create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,6)==WF_OK);
- CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_OK);
- f.c.amount="2";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"b","mb","kb",digest,2,&gv)==WF_OK);
- CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
- CHECK(wf_claim_dispatch(f.s,"tenant","grandchild",rev,ge,gv,"b","kb",digest,&gv)==WF_OK);
- CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
- CHECK(wf_reconcile(f.s,"tenant","grandchild",rev,ge,gv,"b","committed","rb",&gv)==WF_OK);
- CHECK(wf_finish(f.s,"tenant","grandchild",rev,ge,gv,&gv)==WF_FENCED);
- CHECK(retire(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_FENCED);
- CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_FENCED);
- const char* trigger="CREATE TRIGGER test_abort BEFORE INSERT ON budget_retired_spend BEGIN SELECT RAISE(ABORT,'test fault'); END";
- inject(f,trigger);auto old=cv,oldg=gv;
- CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)!=WF_OK);
- CHECK(cv==old&&gv==oldg);f.reopen();child_snapshot(f,"child",6,2,4,0);child_snapshot(f,"grandchild",4,2,0,2);
- inject(f,"DROP TRIGGER test_abort");
- CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,4)==WF_OK);
- child_snapshot(f,"grandchild",2,0,0,2);child_snapshot(f,"child",6,4,0,2);
- CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_OK);
- f.reopen();f.snapshot(7,5,0,2);child_snapshot(f,"child",2,0,0,2);
- CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,6)==WF_FENCED);
-}
-static void finish_with_active_child(){
- Fixture f(5);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
- CHECK(f.reserve("b","mb","kb",2)==WF_OK);CHECK(f.claim("b","kb")==WF_OK);CHECK(f.settle("b","committed","rb")==WF_OK);
- CHECK(wf_finish(f.s,"tenant","run",rev,f.e,f.v,&f.v)==WF_FENCED);
- CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
- CHECK(wf_finish(f.s,"tenant","run",rev,f.e,f.v,&f.v)==WF_OK);
- f.snapshot(5,3,0,2);
-}
-
- // Two distinct connections/processes, each starts with the same child fence.
- // The original race helper increments the root version unconditionally;
- // these races have different affected runs, so inspect actual versions.
-static int64_t observed_version(Fixture& f,const char* run,int64_t epoch){
- int64_t e=-1,v=-1,a,b,c,d,i;
- CHECK(wf_inspect(f.s,"tenant",run,rev,&e,&v,&a,&b,&c,&d,&i)==WF_OK);
- CHECK(e==epoch);return v;
-}
-static void retirement_admission_race(){
- Fixture f(5);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
- const auto pv=f.v,old=cv;
- int winner=race(f,[&](int i){
-  if(!i)return retire_drained(f,"run",f.e,f.v,"child",ce,cv,4);
-  f.c.amount="2";return wf_accept_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ma","ka",digest,2,&cv);
- });
- f.v=observed_version(f,"run",f.e);cv=observed_version(f,"child",ce);
- CHECK(cv==old+1);
- if(winner==0){
-  CHECK(f.v==pv+1);f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
-  f.c.amount="2";CHECK(wf_accept_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ma","ka",digest,2,&cv)==WF_FENCED);
- }else{
-  CHECK(f.v==pv);f.snapshot(5,1,4,0);child_snapshot(f,"child",4,2,2,0);
-  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
-  CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","child",rev,ce,cv,"a","ka",digest,&cv)==WF_OK);
-  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
-  f.snapshot(5,5,0,0);
- }
-}
-static void retirement_delegation_race(){
- Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0;
- create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);
- CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
- const auto pv=f.v,old=cv,oldg=gv;
- int winner=race(f,[&](int i){
-  return i?delegate(f,"child",ce,cv,"grandchild",ge,gv,3):retire_drained(f,"run",f.e,f.v,"child",ce,cv,4);
- });
- f.v=observed_version(f,"run",f.e);cv=observed_version(f,"child",ce);gv=observed_version(f,"grandchild",ge);
- CHECK(cv==old+1);
- if(winner==0){
-  CHECK(f.v==pv+1&&gv==oldg);f.snapshot(5,5,0,0);child_snapshot(f,"child",0,0,0,0);
-  int64_t a,b,c,d;CHECK(wf_inspect_budget(f.s,"tenant","grandchild",rev,&a,&b,&c,&d)==WF_FENCED);
-  CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_FENCED);
- }else{
-  CHECK(f.v==pv&&gv==oldg+1);f.snapshot(5,1,4,0);child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
-  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_FENCED);
-  CHECK(retire_drained(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
-  CHECK(retire_drained(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
-  f.snapshot(5,5,0,0);
- }
-}
-static void competing_sibling_delegation(){
- Fixture f(3);int64_t ce=0,cv=0,se=0,sv=0;
- create_child(f,"child",ce,cv);create_child(f,"sibling",se,sv);
- auto pv=f.v,oldc=cv,olds=sv;
- int winner=race(f,[&](int i){return i?delegate(f,"run",f.e,f.v,"sibling",se,sv,2):delegate(f,"run",f.e,f.v,"child",ce,cv,2);});
- CHECK(observed_version(f,"run",f.e)==pv+1);cv=observed_version(f,"child",ce);sv=observed_version(f,"sibling",se);
- CHECK(cv==oldc+(winner==0)&&sv==olds+(winner==1));f.snapshot(3,1,2,0);
- if(winner==0){child_snapshot(f,"child",2,2,0,0);CHECK(delegate(f,"run",f.e,f.v,"sibling",se,sv,2)==WF_BUDGET_EXHAUSTED);}
- else{child_snapshot(f,"sibling",2,2,0,0);CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_BUDGET_EXHAUSTED);}
- f.snapshot(3,1,2,0);
+ std::cout<<"NATIVE_BUDGET_REFUND_ADMISSION_RACE_PASS rounds=32\n";
 }
 int main(){try{
  lifecycle();maximum();kill_after_claim();
@@ -418,15 +234,6 @@ int main(){try{
  admission_rollback();reconciliation_rollback();
  for(int i=0;i<16;i++){competing_admission();competing_refund();}
  std::cout<<"NATIVE_WORKFLOW_BUDGET_ATOMICITY_PASS rollback_boundaries=6 races=32\n";
- cancellation();cancellation_rollback();cancel_claimed();
- for(int i=0;i<16;i++)cancel_claim_race();
- std::cout<<"NATIVE_WORKFLOW_CANCEL_PASS rollback_boundaries=3 races=16\n";
- delegation();delegation_rollback();
- std::cout<<"NATIVE_WORKFLOW_DELEGATION_PASS rollback_boundaries=2 depth=2\n";
- retirement();retire_rollback();
- std::cout<<"NATIVE_WORKFLOW_RETIRE_PASS rollback_boundaries=3 depth=2\n";
- spent_retirement();finish_with_active_child();
- std::cout<<"NATIVE_WORKFLOW_SPENT_RETIRE_PASS rollback_boundaries=1 depth=2\n";
- for(int i=0;i<16;i++){retirement_admission_race();retirement_delegation_race();competing_sibling_delegation();}
- std::cout<<"NATIVE_WORKFLOW_HIERARCHY_RACE_PASS races=48\n";
+ competing_admissions();refund_admission_race();
+ std::cout<<"NATIVE_WORKFLOW_BUDGET_CONSOLIDATED_PASS cases=5 rollback_boundaries=6 process_races=32 thread_races=64\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

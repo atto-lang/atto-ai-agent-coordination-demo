@@ -16,12 +16,12 @@ public final class BudgetHandoff {
                 case "set_budget" -> phase.equals("claim")&&"5".equals(c.outcome());
                 case "accept_budgeted_step" -> phase.equals("claim")&&"3".equals(c.outcome())&&"a".equals(c.step())&&"ma".equals(c.messageId())&&"ka".equals(c.effectKey())&&D.equals(c.digest());
                 case "claim_dispatch" -> phase.equals("claim")&&"a".equals(c.step())&&"ka".equals(c.effectKey())&&D.equals(c.digest());
-                case "reconcile" -> (phase.equals("settle")||phase.equals("race"))&&"a".equals(c.step());
+                case "reconcile" -> (phase.equals("settle")||phase.equals("race")||phase.equals("settle_pause"))&&"a".equals(c.step());
                 default -> false;
             };
         }
         public boolean verifyReceipt(Receipt r){
-            return (phase.equals("settle")||phase.equals("race"))&&T.equals(r.tenant())&&R.equals(r.run())&&V.equals(r.revision())&&"a".equals(r.step())&&"ka".equals(r.effectKey())&&D.equals(r.digest())&&outcome.equals(r.outcome())&&"receipt-a".equals(r.receipt());
+            return (phase.equals("settle")||phase.equals("race")||phase.equals("settle_pause"))&&T.equals(r.tenant())&&R.equals(r.run())&&V.equals(r.revision())&&"a".equals(r.step())&&"ka".equals(r.effectKey())&&D.equals(r.digest())&&outcome.equals(r.outcome())&&"receipt-a".equals(r.receipt());
         }
     }
     static void require(boolean b){if(!b)throw new AssertionError("handoff invariant");}
@@ -38,7 +38,7 @@ public final class BudgetHandoff {
                 System.out.println("CLAIMED "+l.epoch()+" "+v);System.out.flush();
                 Thread.sleep(60000);throw new AssertionError("expected supervisor kill");
             }
-            if((phase.equals("settle")||phase.equals("race"))){
+            if(phase.equals("settle")||phase.equals("race")||phase.equals("activate_pause")||phase.equals("settle_pause")){
                 long epoch=Long.parseLong(a[3]),version=Long.parseLong(a[4]);
                 snapshot(s,2,3,0);
                 boolean race=phase.equals("race");
@@ -50,12 +50,21 @@ public final class BudgetHandoff {
                 try {l=s.activate(T,R,V,epoch);}
                 catch(StorageException e){if(race&&e.status==FENCED){System.out.println("RACE_FENCED");return;}throw e;}
                 require(l.epoch()==epoch+1);
+                if(phase.equals("activate_pause")){
+                    snapshot(s,2,3,0);System.out.println("ACTIVATED "+l.epoch()+" "+l.version());System.out.flush();
+                    Thread.sleep(60000);throw new AssertionError("expected supervisor kill");
+                }
                 expect(UNAUTHORIZED,()->s.claimDispatch(T,R,V,l.epoch(),l.version(),"a","ka",D));
                 expect(FENCED,()->s.reconcile(T,R,V,epoch,version,"a",outcome,"receipt-a"));
                 expect(UNAUTHORIZED,()->s.reconcile(T,R,V,l.epoch(),l.version(),"a",outcome,"wrong-receipt"));
                 snapshot(s,2,3,0);
                 long n=s.reconcile(T,R,V,l.epoch(),l.version(),"a",outcome,"receipt-a");
                 expect(FENCED,()->s.reconcile(T,R,V,l.epoch(),n,"a",outcome,"receipt-a"));
+                if(phase.equals("settle_pause")){
+                    snapshot(s,outcome.equals("committed")?2:5,0,outcome.equals("committed")?3:0);
+                    System.out.println("SETTLED "+l.epoch()+" "+n);System.out.flush();
+                    Thread.sleep(60000);throw new AssertionError("expected supervisor kill");
+                }
             }else require(phase.equals("inspect"));
             snapshot(s,outcome.equals("committed")?2:5,0,outcome.equals("committed")?3:0);
             System.out.println("HANDOFF_"+phase.toUpperCase(java.util.Locale.ROOT)+"_PASS "+outcome);
