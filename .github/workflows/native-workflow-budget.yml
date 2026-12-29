@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/native_workflow_budget_test.cpp)" = b637e6b48c15332abe94ede1cf844210a045bd73
+          test "$(git hash-object tests/native_workflow_budget_test.cpp)" = aed43e9b765662af4fb4e76a7f811e9a5a6b05cb
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev
           for opt in 0 2; do
@@ -33,6 +33,7 @@ jobs:
             grep -Fx 'NATIVE_WORKFLOW_CANCEL_PASS rollback_boundaries=3 races=16' "$RUNNER_TEMP/budget.log"
             grep -Fx 'NATIVE_WORKFLOW_DELEGATION_PASS rollback_boundaries=2 depth=2' "$RUNNER_TEMP/budget.log"
             grep -Fx 'NATIVE_WORKFLOW_RETIRE_PASS rollback_boundaries=3 depth=2' "$RUNNER_TEMP/budget.log"
+            grep -Fx 'NATIVE_WORKFLOW_SPENT_RETIRE_PASS rollback_boundaries=1 depth=2' "$RUNNER_TEMP/budget.log"
             g++ -std=c++17 -O"$opt" -pthread -Inative native/workflow_sqlite.cpp tests/native_sqlite_test.cpp -lsqlite3 -o "$RUNNER_TEMP/legacy"
             timeout 60s "$RUNNER_TEMP/legacy"
           done

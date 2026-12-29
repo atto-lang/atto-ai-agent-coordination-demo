@@ -146,6 +146,9 @@ int wf_open(const char *directory,wf_authorize_fn authorize,wf_verify_receipt_fn
     FOREIGN KEY(tenant,child) REFERENCES budget(tenant,run));
    CREATE TABLE IF NOT EXISTS budget_retirement(tenant TEXT NOT NULL,child TEXT NOT NULL,
     PRIMARY KEY(tenant,child),FOREIGN KEY(tenant,child) REFERENCES budget_delegation(tenant,child));
+   CREATE TABLE IF NOT EXISTS budget_retired_spend(tenant TEXT NOT NULL,child TEXT NOT NULL,
+    spent INTEGER NOT NULL CHECK(typeof(spent)='integer' AND spent>0),
+    PRIMARY KEY(tenant,child),FOREIGN KEY(tenant,child) REFERENCES budget_retirement(tenant,child));
    CREATE TABLE IF NOT EXISTS budget_hold(tenant TEXT NOT NULL,run TEXT NOT NULL,step TEXT NOT NULL,
     amount INTEGER NOT NULL CHECK(typeof(amount)='integer' AND amount>0),
     PRIMARY KEY(tenant,run,step),FOREIGN KEY(tenant,run,step) REFERENCES effects(tenant,run,step),
@@ -245,35 +248,43 @@ int wf_delegate_budget(wf_store *s,const char *t,const char *parent,const char *
 }
 // Retire only a completely unused allocation, bottom-up. A terminal
 // workflow and retained allocation/retirement identities prevent replay.
-int wf_retire_unused_budget(wf_store *s,const char *t,const char *parent,const char *prev,
+static int retire_budget_impl(wf_store *s,const char *t,const char *parent,const char *prev,
  int64_t pe,int64_t pv,const char *child,const char *crev,int64_t ce,int64_t cv,
- int64_t amount,int64_t *next_parent,int64_t *next_child) {
+ int64_t amount,int64_t *next_parent,int64_t *next_child,bool allow_spent) {
   if(!run_id(t,parent,prev)||!run_id(t,child,crev)||strcmp(parent,child)==0||
      pe<1||pv<1||ce<1||cv<1||amount<=0||!next_parent||!next_child||next_parent==next_child)return WF_INVALID;
   const auto n=std::to_string(amount),e=std::to_string(ce),v=std::to_string(cv);
-  int a=auth(s,"retire_unused_budget",t,parent,prev,pe,pv,child,nullptr,crev,e.c_str(),n.c_str(),v.c_str());if(a)return a;
+  int a=auth(s,allow_spent?"retire_drained_budget":"retire_unused_budget",t,parent,prev,pe,pv,child,nullptr,crev,e.c_str(),n.c_str(),v.c_str());if(a)return a;
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
   int f=fenced(s,t,parent,prev,pe,pv);if(f)return f;
   f=fenced(s,t,child,crev,ce,cv);if(f)return f;
-  auto edge=prepare(s,"SELECT 1 FROM budget_delegation d JOIN budget b ON b.tenant=d.tenant AND b.run=d.child WHERE d.tenant=? AND d.parent=? AND d.child=? AND d.amount=? AND b.capacity=d.amount AND b.free=b.capacity AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=d.tenant AND x.child=d.child) AND NOT EXISTS(SELECT 1 FROM budget_delegation k WHERE k.tenant=d.tenant AND k.parent=d.child AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=k.tenant AND x.child=k.child)) AND NOT EXISTS(SELECT 1 FROM effects e WHERE e.tenant=d.tenant AND e.run=d.child AND e.state<>'not_applied')");
+  auto edge=prepare(s,"SELECT b.free,b.capacity-b.free FROM budget_delegation d JOIN budget b ON b.tenant=d.tenant AND b.run=d.child WHERE d.tenant=? AND d.parent=? AND d.child=? AND d.amount=? AND b.capacity=d.amount AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=d.tenant AND x.child=d.child) AND NOT EXISTS(SELECT 1 FROM budget_delegation k WHERE k.tenant=d.tenant AND k.parent=d.child AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=k.tenant AND x.child=k.child)) AND NOT EXISTS(SELECT 1 FROM effects e WHERE e.tenant=d.tenant AND e.run=d.child AND e.state NOT IN ('not_applied','committed'))");
   if(!edge)return WF_STORAGE_ERROR;
   bind(edge.get(),1,t);bind(edge.get(),2,parent);bind(edge.get(),3,child);bind(edge.get(),4,amount);
   int rc=sqlite3_step(edge.get());if(rc==SQLITE_DONE)return WF_FENCED;if(rc!=SQLITE_ROW)return WF_STORAGE_ERROR;
+  const int64_t returned=sqlite3_column_int64(edge.get(),0),spent=sqlite3_column_int64(edge.get(),1);
+  if(!allow_spent&&spent!=0)return WF_FENCED;
   edge.reset();
   auto mark=prepare(s,"INSERT INTO budget_retirement(tenant,child) VALUES(?,?)");
   if(!mark)return WF_STORAGE_ERROR;
   bind(mark.get(),1,t);bind(mark.get(),2,child);
   if(step_done(mark.get()))return WF_STORAGE_ERROR;
   mark.reset();
-  auto zero=prepare(s,"UPDATE budget SET capacity=0,free=0 WHERE tenant=? AND run=? AND capacity=? AND free=capacity");
+  if(spent>0){
+    auto record=prepare(s,"INSERT INTO budget_retired_spend VALUES(?,?,?)");
+    if(!record)return WF_STORAGE_ERROR;
+    bind(record.get(),1,t);bind(record.get(),2,child);bind(record.get(),3,spent);
+    if(step_done(record.get()))return WF_STORAGE_ERROR;
+  }
+  auto zero=prepare(s,"UPDATE budget SET capacity=?,free=0 WHERE tenant=? AND run=? AND capacity=? AND free=?");
   if(!zero)return WF_STORAGE_ERROR;
-  bind(zero.get(),1,t);bind(zero.get(),2,child);bind(zero.get(),3,amount);
+  bind(zero.get(),1,spent);bind(zero.get(),2,t);bind(zero.get(),3,child);bind(zero.get(),4,amount);bind(zero.get(),5,returned);
   if(step_done(zero.get())||sqlite3_changes(s->db)!=1)return WF_STORAGE_ERROR;
   zero.reset();
   auto credit=prepare(s,"UPDATE budget SET free=free+? WHERE tenant=? AND run=? AND ?<=capacity-free");
   if(!credit)return WF_STORAGE_ERROR;
-  bind(credit.get(),1,amount);bind(credit.get(),2,t);bind(credit.get(),3,parent);bind(credit.get(),4,amount);
+  bind(credit.get(),1,returned);bind(credit.get(),2,t);bind(credit.get(),3,parent);bind(credit.get(),4,returned);
   if(step_done(credit.get())||sqlite3_changes(s->db)!=1)return WF_STORAGE_ERROR;
   credit.reset();
   auto close=prepare(s,"UPDATE workflow SET phase='retired',version=version+1 WHERE tenant=? AND run=? AND phase='running'");
@@ -284,6 +295,16 @@ int wf_retire_unused_budget(wf_store *s,const char *t,const char *parent,const c
   if(bump(s,t,parent))return WF_STORAGE_ERROR;
   if(!tx.commit())return WF_STORAGE_ERROR;
   *next_parent=pv+1;*next_child=cv+1;return WF_OK;
+}
+int wf_retire_unused_budget(wf_store *s,const char *t,const char *parent,const char *prev,
+ int64_t pe,int64_t pv,const char *child,const char *crev,int64_t ce,int64_t cv,
+ int64_t amount,int64_t *next_parent,int64_t *next_child) {
+ return retire_budget_impl(s,t,parent,prev,pe,pv,child,crev,ce,cv,amount,next_parent,next_child,false);
+}
+int wf_retire_drained_budget(wf_store *s,const char *t,const char *parent,const char *prev,
+ int64_t pe,int64_t pv,const char *child,const char *crev,int64_t ce,int64_t cv,
+ int64_t amount,int64_t *next_parent,int64_t *next_child) {
+ return retire_budget_impl(s,t,parent,prev,pe,pv,child,crev,ce,cv,amount,next_parent,next_child,true);
 }
 static int accept_impl(wf_store *s,const char *t,const char *r,const char *rev,
  int64_t epoch,int64_t version,const char *step,const char *msg,const char *key,
@@ -443,6 +464,11 @@ int wf_finish(wf_store *s,const char *t,const char *r,const char *rev,
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s);if(!tx.active)return WF_STORAGE_ERROR;
   int f=fenced(s,t,r,rev,epoch,version);if(f)return f;
+  auto live=prepare(s,"SELECT 1 FROM budget_delegation d WHERE d.tenant=? AND (d.parent=? OR d.child=?) AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=d.tenant AND x.child=d.child) LIMIT 1");
+  if(!live)return WF_STORAGE_ERROR;
+  bind(live.get(),1,t);bind(live.get(),2,r);bind(live.get(),3,r);
+  int lr=sqlite3_step(live.get());if(lr==SQLITE_ROW)return WF_FENCED;if(lr!=SQLITE_DONE)return WF_STORAGE_ERROR;
+  live.reset();
   auto c=prepare(s,"SELECT COUNT(*),SUM(CASE WHEN state='committed' THEN 1 ELSE 0 END) FROM effects WHERE tenant=? AND run=?");
   if(!c)return WF_STORAGE_ERROR;
   bind(c.get(),1,t);bind(c.get(),2,r);
@@ -461,7 +487,7 @@ int wf_inspect_budget(wf_store *s,const char *t,const char *r,const char *rev,
   int a=auth(s,"inspect_budget",t,r,rev,0,0);if(a)return a;
   std::lock_guard<std::mutex> lock(s->mutex);
   Tx tx(s,false);if(!tx.active)return WF_STORAGE_ERROR;
-  auto q=prepare(s,"SELECT b.capacity,b.free,coalesce(sum(CASE WHEN e.state IN ('prepared','in_doubt') THEN h.amount ELSE 0 END),0)+coalesce((SELECT sum(d.amount) FROM budget_delegation d WHERE d.tenant=b.tenant AND d.parent=b.run AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=d.tenant AND x.child=d.child)),0),coalesce(sum(CASE WHEN e.state='committed' THEN h.amount ELSE 0 END),0) FROM budget b JOIN workflow w ON w.tenant=b.tenant AND w.run=b.run LEFT JOIN budget_hold h ON h.tenant=b.tenant AND h.run=b.run LEFT JOIN effects e ON e.tenant=h.tenant AND e.run=h.run AND e.step=h.step WHERE b.tenant=? AND b.run=? AND w.revision=? GROUP BY b.tenant,b.run");
+  auto q=prepare(s,"SELECT b.capacity,b.free,coalesce(sum(CASE WHEN e.state IN ('prepared','in_doubt') THEN h.amount ELSE 0 END),0)+coalesce((SELECT sum(d.amount) FROM budget_delegation d WHERE d.tenant=b.tenant AND d.parent=b.run AND NOT EXISTS(SELECT 1 FROM budget_retirement x WHERE x.tenant=d.tenant AND x.child=d.child)),0),coalesce(sum(CASE WHEN e.state='committed' THEN h.amount ELSE 0 END),0)+coalesce((SELECT sum(x.spent) FROM budget_retired_spend x JOIN budget_delegation d ON d.tenant=x.tenant AND d.child=x.child WHERE d.tenant=b.tenant AND d.parent=b.run),0) FROM budget b JOIN workflow w ON w.tenant=b.tenant AND w.run=b.run LEFT JOIN budget_hold h ON h.tenant=b.tenant AND h.run=b.run LEFT JOIN effects e ON e.tenant=h.tenant AND e.run=h.run AND e.step=h.step WHERE b.tenant=? AND b.run=? AND w.revision=? GROUP BY b.tenant,b.run");
   if(!q)return WF_STORAGE_ERROR;
   bind(q.get(),1,t);bind(q.get(),2,r);bind(q.get(),3,rev);
   int rc=sqlite3_step(q.get());if(rc==SQLITE_DONE)return WF_FENCED;if(rc!=SQLITE_ROW)return WF_STORAGE_ERROR;
