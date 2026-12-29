@@ -13,10 +13,11 @@
 #define CHECK(x) do { if(!(x)) throw std::runtime_error("failed: " #x); } while(0)
 static const char *rev="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 static const char *digest="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-struct Ctx { bool allow=true,verify=true; std::string amount=""; };
-static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *,const char *,const char *,const char *,const char *out,const char *) {
+struct Ctx { bool allow=true,verify=true; std::string amount="",child="",child_epoch="",child_version=""; };
+static int auth(void *ptr,const char *act,const char *,const char *,const char *,int64_t,int64_t,const char *step,const char *,const char *d,const char *msg,const char *out,const char *receipt) {
  auto &c=*static_cast<Ctx*>(ptr);
  if(!c.allow)return 0;
+ if(!strcmp(act,"delegate_budget"))return step&&d&&msg&&out&&receipt&&c.child==step&&!strcmp(d,rev)&&c.child_epoch==msg&&c.amount==out&&c.child_version==receipt;
  if(!strcmp(act,"set_budget")||!strcmp(act,"accept_budgeted_step"))return out&&c.amount==out;
  return 1;
 }
@@ -222,6 +223,53 @@ static void cancel_claimed(){
  f.c.verify=false;CHECK(f.settle("a","not_applied","ra")==WF_UNAUTHORIZED);
  f.snapshot(3,0,3,0);
 }
+
+static void child_snapshot(Fixture& f,const char* child,int64_t cap,int64_t free,int64_t held,int64_t spent){
+ int64_t a,b,c,d;
+ CHECK(wf_inspect_budget(f.s,"tenant",child,rev,&a,&b,&c,&d)==WF_OK);
+ CHECK(a==cap&&b==free&&c==held&&d==spent);
+}
+static void create_child(Fixture& f,const char* child,int64_t& e,int64_t& v){
+ CHECK(wf_create_run(f.s,"tenant",child,rev)==WF_OK);
+ CHECK(wf_activate(f.s,"tenant",child,rev,0,&e,&v)==WF_OK);
+}
+static int delegate(Fixture& f,const char* parent,int64_t pe,int64_t& pv,const char* child,int64_t ce,int64_t& cv,int64_t amount){
+ f.c.amount=std::to_string(amount);f.c.child=child;f.c.child_epoch=std::to_string(ce);f.c.child_version=std::to_string(cv);
+ return wf_delegate_budget(f.s,"tenant",parent,rev,pe,pv,child,rev,ce,cv,amount,&pv,&cv);
+}
+static void delegation(){
+ Fixture f(5);int64_t ce=0,cv=0,ge=0,gv=0,se=0,sv=0;
+ create_child(f,"child",ce,cv);create_child(f,"grandchild",ge,gv);create_child(f,"sibling",se,sv);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,4)==WF_OK);
+ f.snapshot(5,1,4,0);child_snapshot(f,"child",4,4,0,0);
+ CHECK(delegate(f,"run",f.e,f.v,"sibling",se,sv,2)==WF_BUDGET_EXHAUSTED);
+ CHECK(delegate(f,"child",ce,cv,"grandchild",ge,gv,3)==WF_OK);
+ child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
+ CHECK(delegate(f,"grandchild",ge,gv,"child",ce,cv,1)==WF_DUPLICATE);
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,1)==WF_DUPLICATE);
+ f.reopen();f.snapshot(5,1,4,0);child_snapshot(f,"child",4,1,3,0);child_snapshot(f,"grandchild",3,3,0,0);
+ f.c.amount="3";CHECK(wf_accept_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ma","ka",digest,3,&gv)==WF_OK);
+ child_snapshot(f,"grandchild",3,0,3,0);f.snapshot(5,1,4,0);
+ CHECK(wf_cancel_prepared_budgeted_step(f.s,"tenant","grandchild",rev,ge,gv,"a","ka",digest,&gv)==WF_OK);
+ child_snapshot(f,"grandchild",3,3,0,0);
+}
+static void delegation_rollback(){
+ Fixture f(3);int64_t ce=0,cv=0;create_child(f,"child",ce,cv);
+ const char* triggers[]={
+ "CREATE TRIGGER test_abort BEFORE INSERT ON budget_delegation BEGIN SELECT RAISE(ABORT,'test fault'); END",
+ "CREATE TRIGGER test_abort BEFORE UPDATE OF version ON workflow WHEN NEW.run='child' BEGIN SELECT RAISE(ABORT,'test fault'); END"
+ };
+ for(const char* trigger:triggers){
+  inject(f,trigger);auto pv=f.v,old=cv;
+  CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)!=WF_OK);
+  CHECK(f.v==pv&&cv==old);f.reopen();f.snapshot(3,3,0,0);
+  int64_t a,b,c,d;CHECK(wf_inspect_budget(f.s,"tenant","child",rev,&a,&b,&c,&d)==WF_FENCED);
+  inject(f,"DROP TRIGGER test_abort");
+ }
+ f.c.allow=false;CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_UNAUTHORIZED);f.c.allow=true;
+ CHECK(delegate(f,"run",f.e,f.v,"child",ce,cv,2)==WF_OK);
+ f.snapshot(3,1,2,0);child_snapshot(f,"child",2,2,0,0);
+}
 int main(){try{
  lifecycle();maximum();kill_after_claim();
  std::cout<<"NATIVE_WORKFLOW_BUDGET_PASS cases=3\n";
@@ -231,4 +279,6 @@ int main(){try{
  cancellation();cancellation_rollback();cancel_claimed();
  for(int i=0;i<16;i++)cancel_claim_race();
  std::cout<<"NATIVE_WORKFLOW_CANCEL_PASS rollback_boundaries=3 races=16\n";
+ delegation();delegation_rollback();
+ std::cout<<"NATIVE_WORKFLOW_DELEGATION_PASS rollback_boundaries=2 depth=2\n";
  }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
