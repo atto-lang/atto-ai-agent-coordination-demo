@@ -15,7 +15,8 @@ static class Program {
     }
     static void Check(bool b){if(!b)throw new Exception("assertion failed");}
     static void Expect(int status,Action f){try{f();throw new Exception("expected denial");}catch(Failure e){Check(e.Status==status);}}
-    static void Main(){
+    static void Main(string[] args){
+        if(args.Length!=0){BudgetHandoff.Run(args);return;}
         if(!OperatingSystem.IsLinux())throw new PlatformNotSupportedException();
         var dir=Directory.CreateTempSubdirectory("atto-dotnet-budget-").FullName;
         try{
