@@ -1,53 +1,136 @@
-> **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
+# Oreslang AI agent coordination via actors
 
-# atto-ai-agent-coordination-demo
+A **userland, native Oreslang** experiment in long-lived isolated actors for AI agent coordination, graph state, cache reuse, decision branching, and fail-closed workflow admission.
 
-Actor-based coordination patterns for AI agents and distributed tasks in AttoLang.
+**Status:** initial implementation/prototype. The source is intended to track the Oreslang Java reference compiler and later LLVM/.NET/Wasm parity. This project does **not yet claim native compilation, durable recovery, distributed routing, authentication, hard real-time guarantees, or production readiness**.
 
-## Naming migration and language authority
+## Actor flavors
 
-This repository is maintained at [atto-lang/atto-ai-agent-coordination-demo](https://github.com/atto-lang/atto-ai-agent-coordination-demo); use `https://github.com/atto-lang/atto-ai-agent-coordination-demo.git` for Git remotes and canonical `.atto` source examples. The normative language contract is [atto-spec](https://github.com/atto-lang/atto-spec), with executable guest evidence tracked by [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Follow current ownership, borrowing, effects, actor, and syntax rules there; do not infer implemented features from a README or unexecuted CI.
+| Actor | Source | Responsibility |
+| --- | --- | --- |
+| `KnowledgeGraphActor` | `src/knowledge_graph.ores` | Bounded directed entity/relationship partition, revisioned lookup and traversal |
+| `KnowledgeCacheActor` | `src/knowledge_cache.ores` | Single-graph cache, increasing revisions, caller-provided logical expiry, expired-slot reuse |
+| `DecisionTreeActor` | `src/decision_tree.ores` | Closed acyclic decision DAG with explicit terminals and caller-evaluated predicates |
+| `DecisionGateActor` | `src/decision_gate.ores` | Exact-revision evidence + independent approval, deny-by-default |
+| `EvidenceLedgerActor` | `src/evidence_ledger.ores` | Append-only bounded evidence receipts with subject/revision digest |
+| `AgentCoordinatorActor` | `src/agent_coordinator.ores` | Bounded in-flight work tickets, idempotent rejection, settlement |
+| `AgentWorkflowActor` | `src/workflow.ores` | Version-checked workflow transitions and cancellation |
+| `AgentRegistryActor` | `src/agent_registry.ores` | Agent capability/incarnation registry (logical metadata only) |
 
-## Demonstration focus
+All eight source actors are declared with `define isolated actor Name as ... end`, and their methods omit `fnc`. This is an isolation declaration, not proof of physical arena/heap separation or process sandboxing. Graph nodes are compact records, *not* individually scheduled actors.
 
-Actor messaging, task isolation, supervision, and coordination.
+## Coding-agent memory pipeline
 
-## Running the example
+Nine additional native userland actors live under `src/memory/`: ingestion, extraction, verification, consolidation, indexing, retrieval, branch-head invalidation, context assembly, and an external-checkpoint manifest.
 
-Inspect the checked-in source, project manifest, and workflows for supported compiler backends and actual run commands. Source files use the intended `.atto` extension for AttoLang; backend support must be confirmed rather than presumed.
+This subsystem tracks **untrusted observations separately from verified facts**, supports exact Git-revision-scoped reads and now quarantines context **reference manifests only** rather than assembling excerpts from unverified token estimates, and records externally persisted checkpoint references. **It does not yet implement persistent storage, authenticated network routing, signed evidence enforcement at native model ingress, actual tokenization, LLM extraction, atomic cross-actor updates, or runtime recovery.**
 
-## Expected verification
+The legacy native context `add(...estimated_tokens)` API has been removed; `selected_excerpts` fails closed. This intentionally breaks old callers until an authenticated host adapter and verified native compiler are available. Read [the memory-pipeline architecture](docs/MEMORY_PIPELINE.md) and the [native guest acceptance matrix](tests/memory-guest-acceptance.md). The source-only checks live in `tests/memory-source-contracts.test.mjs` and run alongside the existing graph contracts and JS reference models.
 
-Examples should document their dependencies, expected output, negative/error cases, and exact compiler/runtime versions used to verify execution. Host-side tests do not establish AttoLang guest execution.
+## Example: repository intelligence graph
 
-## Status
+A code-indexer ingests symbols, files and dependency edges into a `KnowledgeGraphActor` shard, then caches revision-keyed query results in a `KnowledgeCacheActor`. A code-review agent requests neighbors, asks `DecisionTreeActor` which checks to run, and opens a `DecisionGateActor` on the exact commit SHA. An authorized control-plane caller supplies actual executed CI evidence and independently authenticated approval; the actor must reject zero-step checks, stale commits or stale epochs. `AgentCoordinatorActor` limits concurrent tasks, while `AgentWorkflowActor` tracks the state of one action.
 
-This README describes the demonstration's intended purpose. Current executable coverage and feature support should be verified against code and CI.
+See [architecture](docs/ARCHITECTURE.md), [invariants and trust boundaries](docs/INVARIANTS.md), and [example scenario](examples/repository-agent-flow.md).
 
-## AttoLang ecosystem
 
-- [AttoLang](https://github.com/atto-lang)
-- [Specification](https://github.com/atto-lang/atto-spec)
-- [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
+## P0: executable actor-mail guest fixture (pending native compiler)
 
-## Repository ownership and contribution routing
+`tests/guest/agent_pipeline.ores` models **one cache actor and three workers**
+(`ResearchAgent`, `AnalysisAgent`, `ExecutionAgent`). Main mediates typed
+`ActorMail<String>` messages and verifies that the cache remains live for two
+queries; `tests/guest/agent_pipeline.stdout` pins the exact oracle.
 
-**Belongs here:** Demonstrative actor/task orchestration for AI agents: bounded messaging, supervision, delegation and safe workflow checkpoints.
+With a previously **built, trusted, clean** Java reference compiler checkout,
+run:
 
-**Belongs elsewhere:** Model code belongs in atto-ml, production schedulers in runtime repos and commercial hosted orchestration in atto-co.
+```bash
+export ORESLANG_COMPILER_ROOT=/absolute/path/to/oreslang-source.java
+export ORESLANG_COMPILER_SHA="$(git -C "$ORESLANG_COMPILER_ROOT" rev-parse HEAD)"
+node scripts/run-native-acceptance.mjs
+```
 
-**Security and portability boundary:** Treat agent output as untrusted input; constrain external tool capabilities, memory/state leakage and cancellation, and never transmit lexical closures between actors.
+The combined gate also requires `ORESLANG_DEMO_SHA` to match the clean
+demo checkout's exact Git HEAD. Set it with:
 
-AttoLang is the canonical project name; new source, examples and documentation use `.atto` and the `atto-lang` repository organization. This README defines scope, not feature readiness.
+```sh
+export ORESLANG_DEMO_SHA="$(git rev-parse HEAD)"
+```
 
-**Acceptance:** name exact source SHA/tree, runtime/toolchain, positive and negative checks and execution receipt before claiming support. Host-only tests and empty CI steps do not prove guest execution.
+It invokes the compiler's real `--check` mode on all eight actor files
+plus **two** guest fixtures, and also requires the Java type checker to reject
+an intentionally invalid `ActorMail<String>` send with a targeted diagnostic.
+The two executed guests must both match byte-exact output oracles. A clean,
+built compiler and dependencies remain prerequisites. See the acceptance doc
+for Maven build commands. The latest hosted CI job still has no executing
+steps, so this gate is **committed but not yet executed against Java**.
 
-## Legacy migration provenance and gates
+See [P0 native acceptance and compiler build steps](docs/P0_NATIVE_ACCEPTANCE.md).
+The runner rejects missing/mismatched source revisions, missing build artifacts,
+nonzero exits, timeouts and stdout drift. **Nothing in the existing Node.js
+model or source-contract tests establishes native Oreslang compilation.** The
+`executed` message is deliberately inert; it does not authorize or invoke tools.
+Full actor-to-actor forwarding, durable recovery, sandboxing, JDK25 exact-head
+evidence and five-backend parity remain unverified.
 
-The original `ores-truffle-oreslang/oreslang-ai-agent-coordination-via-actors-demo` repository is archived; the current AttoLang repository has a separate numeric GitHub ID. Historical `.ores` files and CLI/package names are compatibility history, not evidence of current `.atto` execution. Actor-based multi-agent coordination examples, typed state and bounded fixtures belong here; managed agent hosting, model billing and privileged production access do not.
+## Reference coordination, durability and interoperability
 
-[atto-lang](https://github.com/atto-lang) owns language, portable libraries, runtime/compiler contracts and demos; [atto-co](https://github.com/atto-co) owns managed production services, tenancy, billing and deployment. Any future original-ID transfer or commercial carve-out requires separate owner approval and security review. Inventory exact SHA/tree, numeric ID, protections, permissions, PRs, releases, packages, dependencies, runners, secrets, applications, webhooks, Pages and rollback owner; verify preservation and retest references after an actual transfer. Never mirror private code without authorization. Zero-step jobs are NOT_EXECUTED; host-only checks do not establish compiled guest execution or production readiness.
+The platform design deliberately separates **knowledge, decision and execution
+graphs**; it does not spawn one actor per graph entity or add a `graph actor`
+language keyword. See [Distributed intelligence graph](docs/DISTRIBUTED_INTELLIGENCE_GRAPH.md).
 
-## Current fixture maturity
+- `reference/durable-workflow.mjs`: append-only hash-chain journal, restart
+  replay, idempotency keys and fail-closed uncertain-effect reconciliation.
+  The reference is **single-writer**, without distributed fencing, production
+  storage hardening or native Oreslang integration.
+- `reference/agent-gateway.mjs`: read-only JSON HTTP ingress with revision,
+  tenant and bearer-token gates, for clients written in any language.
+  It uses in-memory demo values, **not** the eight Oreslang actors.
+- `contracts/v1/agent-*.schema.json`: versioned request/response contract.
+  MCP, A2A, client SDKs, authenticated logical actor generation and full
+  JSON Schema runtime admission remain future work.
 
-A historical guest source fixture, `src/plan_review.ores`, is present. Native compiler execution, exact-head guest CI, actor coordination and external provider integration remain unverified. See [the fixture and verification contract](docs/NATIVE_COORDINATION_SMOKE.md).
+Run the strictly labeled JavaScript-only Map-versus-serialized-queue microbenchmark via `node scripts/bench-reference.mjs`. Its figures do **not** benchmark Oreslang actors or predict production performance.
+
+A local demonstration gateway (Node.js 22+) requires an explicit 32+ byte token
+and 40-hex revision, and binds to `127.0.0.1` only:
+
+```sh
+export ORES_AGENT_DEMO_TOKEN='replace-with-a-random-secret-32-bytes-minimum'
+export ORES_AGENT_DEMO_REVISION='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+node scripts/start-agent-gateway.mjs
+```
+
+Treat the token/revision above as demonstration placeholders; do not use
+the sample secret in a deployment. The gateway deliberately has no write,
+tool-execution or inference endpoint.
+
+## Direct worker-to-worker mailbox fixture (native verification pending)
+
+`tests/guest/direct_agent_hop.ores` sends an actual typed
+`ActorRef<DirectAnalysisAgent>` through a research worker's mailbox. The
+research worker sends its evidence **directly** to the analysis worker, using
+the transferred actor reference. Main still forwards the analysis result to
+the execution worker. This tests one direct hop, not the proposed
+`actorA pipe actorB` operator (currently unsupported for execution).
+
+The exact expected stdout is `evidence-ready|approved|executed`. The Java
+guest launcher has **not yet run** on the new fixture. Source-only checks do
+not establish mailbox correctness, physical isolation or end-to-end recovery.
+
+## Validation
+
+```sh
+node --test tests/*.test.mjs
+```
+
+The suite combines source-contract assertions, six JavaScript DAG/cache reference-model cases, seven independent **journal/recovery reference-model** tests (including two forced `SIGKILL` windows), four authenticated gateway tests, two protocol-schema tests and guest-runner preflight tests. These are NOT native Oreslang execution or backend parity evidence. Run results must be reported separately from GitHub runner admission.
+
+## Userland constraints
+
+- Native Oreslang modules/actors first; no Java-interop dependency for language semantics.
+- Avoid Python tooling. `node` is used only for a dependency-free static test harness in the prototype; long-term tooling can be ported to Rust.
+- No implicit `Future`/`Option` flattening or operator overloading.
+- Non-reentrant actor state access; no blocking calls in handlers.
+- Do not conflate declared actor isolation with proven dedicated physical heaps or OS isolation.
+- No private-source transfer to an alternate GitHub organization without independent authorization.
