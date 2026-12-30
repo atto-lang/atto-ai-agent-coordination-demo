@@ -1,8 +1,10 @@
-# Oreslang AI agent coordination via actors
+# AttoLang AI agent coordination via actors
 
-A **userland, native Oreslang** experiment in long-lived isolated actors for AI agent coordination, graph state, cache reuse, decision branching, and fail-closed workflow admission.
+Use `.atto` for new AttoLang files. Keep existing `.ores` fixture paths and published protocol identifiers unchanged.
 
-**Status:** initial implementation/prototype. The source is intended to track the Oreslang Java reference compiler and later LLVM/.NET/Wasm parity. This project does **not yet claim native compilation, durable recovery, distributed routing, authentication, hard real-time guarantees, or production readiness**.
+A **userland, native AttoLang** experiment in long-lived isolated actors for AI agent coordination, graph state, cache reuse, decision branching, and fail-closed workflow admission.
+
+**Status:** initial implementation/prototype. The source is intended to track the AttoLang Java reference compiler and later LLVM/.NET/Wasm parity. This project does **not yet claim native compilation, durable recovery, distributed routing, authentication, hard real-time guarantees, or production readiness**.
 
 ## Actor flavors
 
@@ -81,7 +83,7 @@ steps, so this gate is **committed but not yet executed against Java**.
 See [P0 native acceptance and compiler build steps](docs/P0_NATIVE_ACCEPTANCE.md).
 The runner rejects missing/mismatched source revisions, missing build artifacts,
 nonzero exits, timeouts and stdout drift. **Nothing in the existing Node.js
-model or source-contract tests establishes native Oreslang compilation.** The
+model or source-contract tests establishes native AttoLang compilation.** The
 `executed` message is deliberately inert; it does not authorize or invoke tools.
 Full actor-to-actor forwarding, durable recovery, sandboxing, JDK25 exact-head
 evidence and five-backend parity remain unverified.
@@ -95,15 +97,15 @@ language keyword. See [Distributed intelligence graph](docs/DISTRIBUTED_INTELLIG
 - `reference/durable-workflow.mjs`: append-only hash-chain journal, restart
   replay, idempotency keys and fail-closed uncertain-effect reconciliation.
   The reference is **single-writer**, without distributed fencing, production
-  storage hardening or native Oreslang integration.
+  storage hardening or native AttoLang integration.
 - `reference/agent-gateway.mjs`: read-only JSON HTTP ingress with revision,
   tenant and bearer-token gates, for clients written in any language.
-  It uses in-memory demo values, **not** the eight Oreslang actors.
+  It uses in-memory demo values, **not** the eight AttoLang actors.
 - `contracts/v1/agent-*.schema.json`: versioned request/response contract.
   MCP, A2A, client SDKs, authenticated logical actor generation and full
   JSON Schema runtime admission remain future work.
 
-Run the strictly labeled JavaScript-only Map-versus-serialized-queue microbenchmark via `node scripts/bench-reference.mjs`. Its figures do **not** benchmark Oreslang actors or predict production performance.
+Run the strictly labeled JavaScript-only Map-versus-serialized-queue microbenchmark via `node scripts/bench-reference.mjs`. Its figures do **not** benchmark AttoLang actors or predict production performance.
 
 A local demonstration gateway (Node.js 22+) requires an explicit 32+ byte token
 and 40-hex revision, and binds to `127.0.0.1` only:
@@ -134,7 +136,7 @@ not establish mailbox correctness, physical isolation or end-to-end recovery.
 ## Step Functions alignment (native execution pending)
 
 The private [step-function demo](https://github.com/ores-truffle-oreslang/oreslang-step-function-demo)
-uses native Oreslang fixtures for guarded start/completion, bounded retries,
+uses native AttoLang fixtures for guarded start/completion, bounded retries,
 early cancellation, explicit branching, parallel fan-out/join and preview-only
 review. Those fixtures are *not* a durable engine or verified native guest pass.
 
@@ -156,27 +158,27 @@ checks do not establish that execution.
 
 See [Step Functions integration audit and acceptance gates](docs/STEP_FUNCTION_ALIGNMENT_20261029.md).
 
-## Native SQLite host storage driver (draft, Oreslang linking pending)
+## Native SQLite host storage driver (draft, AttoLang linking pending)
 
 A C++17 native SQLite adapter now implements real WAL-backed
 `create_run`, epoch fencing, atomic inbox/outbox admission, one-shot
 `prepared -> in_doubt` claims, externally verified reconciliation and
 terminal completion. It is accompanied by a stable C ABI, an **unimplemented**
-Oreslang `WorkflowDurableStorage` contract and an independent Linux native
+AttoLang `WorkflowDurableStorage` contract and an independent Linux native
 build/test gate.
 
 **Seven real host-native SQLite tests passed**, including `SIGKILL` before
 dispatch and after a simulated remote commit, two competing OS processes,
 same-handle thread fencing, and validation under ASan/UBSan. No Node.js
 workflow engine is used in this native driver. It still does **not** link
-to the Oreslang compiler/runtime, persist live Oreslang actor snapshots,
+to the AttoLang compiler/runtime, persist live AttoLang actor snapshots,
 authenticate real external tool receipts or constitute a distributed lease.
 
 See [Native workflow storage adapter and test evidence](docs/NATIVE_WORKFLOW_STORAGE_ADAPTER.md).
 
 ## Transactional inbox/outbox and native protocol (draft)
 
-The new `WorkflowInboxOutboxActor` is **pure Oreslang source**, with
+The new `WorkflowInboxOutboxActor` is **pure AttoLang source**, with
 sealed in-memory state, version/epoch fencing and unique message, step,
 effect and receipt IDs. Its `prepared → in_doubt → committed/not_applied`
 protocol is implemented as an experimental **Node SQLite reference** using
@@ -195,7 +197,7 @@ or native actor restart.
 The complete native compiler manifest now includes **at least 23 actors**
 (8 core, 9 memory, 6 runtime), three guest programs and a targeted
 negative mailbox-type fixture. The inbox/outbox actor has **not** been
-compiled, and the storage adapter is not yet connected to Oreslang.
+compiled, and the storage adapter is not yet connected to AttoLang.
 
 Read [Transactional inbox/outbox security and recovery gates](docs/TRANSACTIONAL_INBOX_OUTBOX.md).
 
@@ -212,7 +214,7 @@ activation race (one winner, one fenced loser), and a subprocess
 `SIGKILL` after a simulated external effect commit. This remains a
 single-host, experimental **reference**; the signing issuer belongs in an
 independently authenticated control plane and receipt verification is
-not yet integrated with a real provider. Native Oreslang actor execution
+not yet integrated with a real provider. Native AttoLang actor execution
 and durable restart remain unverified.
 
 See [Capability Fencing: security contract, evidence and limitations](docs/WORKFLOW_CAPABILITY_FENCING.md).
@@ -221,7 +223,7 @@ See [Capability Fencing: security contract, evidence and limitations](docs/WORKF
 
 A new `WorkflowSupervisorActor` models bounded child-step admission, exact
 tenant/run/revision/generation/epoch/CAS fencing, completion receipts and
-in-doubt outcomes. It is a **sealed in-memory Oreslang actor protocol**.
+in-doubt outcomes. It is a **sealed in-memory AttoLang actor protocol**.
 It has no direct storage integration, authenticated tool dispatcher or
 supervisor restart implementation yet.
 
@@ -230,7 +232,7 @@ The separate `reference/sqlite-supervisor.mjs` (experimental Node 22
 enforces activation/version checks. Its five executed local tests include a
 real subprocess SIGKILL **after a simulated external effect commits and
 before local acknowledgment**; recovery queries an authoritative fixture
-receipt and does not resend the effect. This is **not** a live Oreslang
+receipt and does not resend the effect. This is **not** a live AttoLang
 test, a real third-party provider, a production authenticated lease or
 multi-host exactly-once guarantee. See
 [Durable supervisor implementation and recovery limitations](docs/DURABLE_WORKFLOW_SUPERVISOR.md).
@@ -250,11 +252,11 @@ With an independently authorized, clean and built Java/Graal compiler checkout, 
 node --test tests/*.test.mjs
 ```
 
-The suite combines source-contract assertions, six JavaScript DAG/cache reference-model cases, seven independent **journal/recovery reference-model** tests (including two forced `SIGKILL` windows), four authenticated gateway tests, two protocol-schema tests and guest-runner preflight tests. These are NOT native Oreslang execution or backend parity evidence. Run results must be reported separately from GitHub runner admission.
+The suite combines source-contract assertions, six JavaScript DAG/cache reference-model cases, seven independent **journal/recovery reference-model** tests (including two forced `SIGKILL` windows), four authenticated gateway tests, two protocol-schema tests and guest-runner preflight tests. These are NOT native AttoLang execution or backend parity evidence. Run results must be reported separately from GitHub runner admission.
 
 ## Userland constraints
 
-- Native Oreslang modules/actors first; no Java-interop dependency for language semantics.
+- Native AttoLang modules/actors first; no Java-interop dependency for language semantics.
 - Avoid Python tooling. `node` is used only for a dependency-free static test harness in the prototype; long-term tooling can be ported to Rust.
 - No implicit `Future`/`Option` flattening or operator overloading.
 - Non-reentrant actor state access; no blocking calls in handlers.
