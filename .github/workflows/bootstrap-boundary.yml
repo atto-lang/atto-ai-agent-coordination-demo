@@ -21,6 +21,9 @@ jobs:
           grep -Fq 'Native compiler execution, exact-head guest CI, actor coordination and external provider integration remain unverified.' README.md
           test -z "$(find . -path ./.git -prune -o -type l -print -quit)"
           actual="$(git ls-files -- '*.ores' '*.atto')"
-          test "$actual" = 'src/plan_review.ores'
+          diff -u ci/guest-sources.txt <(printf '%s\n' "$actual")
+          while IFS= read -r source; do
+            test -s "$source" && test ! -L "$source"
+          done < ci/guest-sources.txt
           test -f src/plan_review.ores
           echo 'BOOTSTRAP_BOUNDARY_PASS; historical source present, actor coordination execution remains NOT_EXECUTED.'

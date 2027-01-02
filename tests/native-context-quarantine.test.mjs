@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { auditActorSource } from '../scripts/actor-state-audit.mjs';
 
-const text = readFileSync(new URL('../src/memory/context_assembly.ores', import.meta.url), 'utf8');
+const text = readFileSync(new URL('../src/memory/context_assembly.atto', import.meta.url), 'utf8');
 const method = (name, next) => {
   const start = text.indexOf('pub ' + name + '(');
   const end = next ? text.indexOf('pub ' + next + '(', start + 1) : text.lastIndexOf('\nend');

@@ -34,10 +34,10 @@ jobs:
               raise SystemExit("unsupported demo-status schema")
           if data["kind"] != "ai-agent-coordination":
               raise SystemExit("demo kind changed unexpectedly")
-          ores = [p for p in Path(".").rglob("*.ores") if ".git" not in p.parts]
+          ores = [p for p in Path(".").rglob("*") if p.suffix in {".atto", ".ores"} and p.is_file() and ".git" not in p.parts]
           if bool(ores) != bool(data["native_guest_present"]):
               raise SystemExit(
-                  f"native_guest_present={data['native_guest_present']} but found {len(ores)} .ores files"
+                  f"native_guest_present={data['native_guest_present']} but found {len(ores)} AttoLang source files"
               )
           if data["compiler_execution_verified"] and not data["native_guest_present"]:
               raise SystemExit("compiler execution cannot be verified without native guest source")

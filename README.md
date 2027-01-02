@@ -6,6 +6,18 @@ A **userland, native AttoLang** experiment in long-lived isolated actors for AI 
 
 **Status:** initial implementation/prototype. The source is intended to track the AttoLang Java reference compiler and later LLVM/.NET/Wasm parity. This project does **not yet claim native compilation, durable recovery, distributed routing, authentication, hard real-time guarantees, or production readiness**.
 
+## Source and execution status
+
+A historical guest source fixture, `src/plan_review.ores`, is present.
+Native compiler execution, exact-head guest CI, actor coordination and external provider integration remain unverified.
+
+The [source inventory](ci/guest-sources.txt) lists the checked-in guest sources.
+The reference-only context actor in `src/memory/context_assembly.atto` comes from
+[the context quarantine proposal](https://github.com/atto-lang/atto-ai-agent-coordination-demo/pull/22).
+The legacy `context_assembly.ores` fixture still exercises the old excerpt API.
+Use the explicit .atto path for the new contract. The two implementations are
+separate compilation inputs and must never be linked together.
+
 ## Actor flavors
 
 | Actor | Source | Responsibility |
