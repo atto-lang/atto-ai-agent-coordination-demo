@@ -35,7 +35,7 @@ function sourceManifest() {
   let actorPaths=[];
   for(const [directory,minimum] of actorDirs) {
     const names=readdirSync(join(demo,directory),{withFileTypes:true})
-      .filter(entry=>entry.name.endsWith('.ores'));
+      .filter(entry=>entry.name.endsWith('.ores') || entry.name.endsWith('.atto'));
     if(names.length < minimum || names.some(e=>!e.isFile()))
       fail('actor manifest incomplete or not regular files');
     actorPaths.push(...names.map(e=>directory+'/'+e.name));

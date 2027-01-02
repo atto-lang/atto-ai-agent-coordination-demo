@@ -39,9 +39,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          n="$(git ls-files -- '*.ores' | wc -l | tr -d ' ')"
-          printf 'STRUCTURAL_ONLY tracked_ores_sources=%s\n' "$n"
-          printf 'NOT_EXECUTED: no genuine compiler or .ores guest was invoked\n'
+          n="$(git ls-files -- '*.atto' '*.ores' | wc -l | tr -d ' ')"
+          printf 'STRUCTURAL_ONLY tracked_guest_sources=%s\n' "$n"
+          printf 'NOT_EXECUTED: no genuine compiler or AttoLang guest was invoked\n'
 
       - name: Test adversarial source-policy regressions
         shell: bash

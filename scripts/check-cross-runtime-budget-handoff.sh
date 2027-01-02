@@ -11,4 +11,5 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -fPIC -shared -Inative native/workflow_
 dotnet publish bridge/dotnet/BudgetBridge.csproj -c Release -r linux-x64 -p:PublishAot=true -p:SelfContained=true -o "$work/app"
 file "$work/app/BudgetBridge" | grep -F ELF
 test "$(find "$work/app" -name '*.dll' | wc -l)" = 0
-LD_LIBRARY_PATH="$work/lib" python3 tests/cross-runtime-budget-handoff.py "$JAVA_HOME/bin/java" "$work/lib" "$work/classes" "$work/app/BudgetBridge"
+rustc --edition=2021 -D warnings tests/cross-runtime-budget-handoff.rs -o "$work/handoff"
+HANDOFF_TEMP="$work" LD_LIBRARY_PATH="$work/lib" "$work/handoff" "$JAVA_HOME/bin/java" "$work/lib" "$work/classes" "$work/app/BudgetBridge"

@@ -16,7 +16,7 @@ function listActors(base, dir, minimum) {
   const location = join(base, dir);
   if (!existsSync(location)) fail('missing source directory: ' + dir);
   const entries = readdirSync(location, {withFileTypes:true})
-    .filter(x => x.name.endsWith('.ores'));
+    .filter(x => x.name.endsWith('.ores') || x.name.endsWith('.atto'));
   if (entries.length < minimum || entries.some(x => !x.isFile()))
     fail('missing or nonregular Oreslang source: ' + dir);
   return entries.map(x => dir + '/' + x.name).sort();
