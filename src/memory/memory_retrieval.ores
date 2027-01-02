@@ -47,7 +47,7 @@ define isolated actor MemoryRetrievalActor as
           s.active[i] = false;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -68,7 +68,7 @@ define isolated actor MemoryRetrievalActor as
            s.subjects[i] == subject && found.size < limit; then
           found.add(existing);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Ok(found);
     });
@@ -87,7 +87,7 @@ define isolated actor MemoryRetrievalActor as
           fi
           return Ok(s.contents[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("memory unavailable");
     });

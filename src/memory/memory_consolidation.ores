@@ -24,7 +24,7 @@ define isolated actor MemoryConsolidationActor as
           if existing == alias_id || existing == canonical_id ||
              s.canonicals[i] == alias_id; then return false; fi
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       s.aliases.add(alias_id);
       s.canonicals.add(canonical_id);
@@ -48,7 +48,7 @@ define isolated actor MemoryConsolidationActor as
            s.revisions[i] == revision; then
           return Ok(s.canonicals[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Ok(id);
     });

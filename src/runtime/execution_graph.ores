@@ -35,9 +35,9 @@ define isolated actor ExecutionGraphActor as
       let int prerequisite_pos = -1;
       let int i = 0;
       for (const existing of s.node_ids) {
-        if existing == node; then node_pos = i; fi
-        if existing == prerequisite; then prerequisite_pos = i; fi
-        i = i + 1;
+        if existing == node; then set node_pos <- i; fi
+        if existing == prerequisite; then set prerequisite_pos <- i; fi
+        set i <- i + 1;
       }
       // Earlier dependencies only; no cycles and no undeclared targets.
       if node_pos < 0 || prerequisite_pos < 0 ||
@@ -47,7 +47,7 @@ define isolated actor ExecutionGraphActor as
         if existing == node && s.prerequisites[j] == prerequisite; then
           return false;
         fi
-        j = j + 1;
+        set j <- j + 1;
       }
       s.dependents.add(node);
       s.prerequisites.add(prerequisite);
@@ -85,17 +85,17 @@ define isolated actor ExecutionGraphActor as
             let bool found = false;
             for (const known of s.node_ids) {
               if known == s.prerequisites[dep_i] &&
-                 s.node_states[j] == 2; then found = true; fi
-              j = j + 1;
+                 s.node_states[j] == 2; then set found <- true; fi
+              set j <- j + 1;
             }
-            if !found; then dependencies_met = false; fi
+            if !found; then set dependencies_met <- false; fi
           fi
-          dep_i = dep_i + 1;
+          set dep_i <- dep_i + 1;
         }
         if s.node_states[i] == 0 && dependencies_met; then
           result.add(node);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Ok(result);
     });
@@ -114,12 +114,12 @@ define isolated actor ExecutionGraphActor as
           let bool found = false;
           for (const known of s.node_ids) {
             if known == s.prerequisites[dep_i] &&
-               s.node_states[j] == 2; then found = true; fi
-            j = j + 1;
+               s.node_states[j] == 2; then set found <- true; fi
+            set j <- j + 1;
           }
-          if !found; then dependencies_met = false; fi
+          if !found; then set dependencies_met <- false; fi
         fi
-        dep_i = dep_i + 1;
+        set dep_i <- dep_i + 1;
       }
       if !dependencies_met; then return false; fi
       let int i = 0;
@@ -129,7 +129,7 @@ define isolated actor ExecutionGraphActor as
           s.revision = s.revision + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -152,7 +152,7 @@ define isolated actor ExecutionGraphActor as
           s.revision = s.revision + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -171,7 +171,7 @@ define isolated actor ExecutionGraphActor as
           s.revision = s.revision + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -188,8 +188,8 @@ define isolated actor ExecutionGraphActor as
       let int position = -1;
       let int i = 0;
       for (const known of s.node_ids) {
-        if known == node; then position = i; fi
-        i = i + 1;
+        if known == node; then set position <- i; fi
+        set i <- i + 1;
       }
       if position < 0; then return false; fi
       if s.node_states[position] != 0; then return false; fi
@@ -202,12 +202,12 @@ define isolated actor ExecutionGraphActor as
           for (const known of s.node_ids) {
             if known == s.prerequisites[dep_i] &&
                (s.node_states[j] == 3 || s.node_states[j] == 4); then
-              blocked = true;
+              set blocked <- true;
             fi
-            j = j + 1;
+            set j <- j + 1;
           }
         fi
-        dep_i = dep_i + 1;
+        set dep_i <- dep_i + 1;
       }
       // A pending root node or a node with merely running prerequisites
       // cannot be silently cancelled through this propagation API.

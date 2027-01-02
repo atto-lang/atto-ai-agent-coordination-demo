@@ -69,7 +69,7 @@ test('cache binds one graph identity and requires strictly newer revisions', () 
   const source = read('knowledge_cache');
   assert.match(source, /s\.graph_id != "" && id != s\.graph_id/);
   assert.match(source, /revision <= s\.graph_revision/);
-  assert.match(source, /reusable = i/);
+  assert.match(source, /set reusable <- i;/);
   assert.match(source, /s\.keys\[reusable\] = key/);
   assert.match(source, /now >= s\.expires_at\[i\]/);
   assert.match(source, /s\.keys\.size >= 1024/);
