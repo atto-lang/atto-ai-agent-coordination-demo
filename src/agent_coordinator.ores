@@ -21,7 +21,7 @@ define isolated actor AgentCoordinatorActor as
       let int i = 0;
       for (const existing of s.task_keys) {
         if existing == task_key; then return Err("duplicate task key"); fi
-        i = i + 1;
+        set i <- i + 1;
       }
       val int ticket = s.next_ticket;
       s.next_ticket = s.next_ticket + 1;

@@ -88,7 +88,7 @@ define isolated actor WorkflowInboxOutboxActor as
           s.version = s.version + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -123,7 +123,7 @@ define isolated actor WorkflowInboxOutboxActor as
           s.version = s.version + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -138,7 +138,7 @@ define isolated actor WorkflowInboxOutboxActor as
       let int i = 0;
       for (const step of s.step_ids) {
         if step == step_id; then return Ok(s.states[i]); fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown step");
     });

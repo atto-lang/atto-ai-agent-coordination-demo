@@ -38,7 +38,7 @@ define isolated actor KnowledgeGraphActor as
       let int i = 0;
       for (const existing of s.ids) {
         if existing == id; then return Ok(s.labels[i]); fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown entity");
     });
@@ -50,15 +50,15 @@ define isolated actor KnowledgeGraphActor as
       let bool source_known = false;
       let bool target_known = false;
       for (const existing of s.ids) {
-        if existing == source; then source_known = true; fi
-        if existing == target; then target_known = true; fi
+        if existing == source; then set source_known <- true; fi
+        if existing == target; then set target_known <- true; fi
       }
       if !source_known || !target_known; then return false; fi
       let int i = 0;
       for (const existing of s.edge_from) {
         if existing == source && s.edge_to[i] == target &&
            s.edge_kind[i] == kind; then return false; fi
-        i = i + 1;
+        set i <- i + 1;
       }
       s.edge_from.add(source);
       s.edge_to.add(target);
@@ -76,7 +76,7 @@ define isolated actor KnowledgeGraphActor as
         if from == source && s.edge_kind[i] == kind; then
           result.add(s.edge_to[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return result;
     });

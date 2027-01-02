@@ -37,13 +37,13 @@ define isolated actor KnowledgeCacheActor as
       for (const existing of s.keys) {
         if existing == key; then
           if now < s.expires_at[i]; then return false; fi
-          reusable = i;
+          set reusable <- i;
         else
           if now >= s.expires_at[i] && reusable < 0; then
-            reusable = i;
+            set reusable <- i;
           fi
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       if reusable >= 0; then
         s.keys[reusable] = key;
@@ -71,7 +71,7 @@ define isolated actor KnowledgeCacheActor as
           if now >= s.expires_at[i]; then return Err("expired"); fi
           return Ok(s.payloads[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("cache miss");
     });

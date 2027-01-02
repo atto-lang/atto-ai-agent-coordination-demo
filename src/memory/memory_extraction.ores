@@ -57,7 +57,7 @@ define isolated actor MemoryExtractionActor as
           fi
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -76,7 +76,7 @@ define isolated actor MemoryExtractionActor as
           fi
           return Ok(s.excerpts[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown candidate");
     });

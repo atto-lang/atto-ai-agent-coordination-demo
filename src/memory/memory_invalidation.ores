@@ -20,7 +20,7 @@ define isolated actor MemoryInvalidationActor as
         if existing == repo && s.branches[i] == branch; then
           return Err("scope already registered");
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       s.repositories.add(repo);
       s.branches.add(branch);
@@ -48,7 +48,7 @@ define isolated actor MemoryInvalidationActor as
           s.generations[i] = s.generations[i] + 1;
           return Ok(s.generations[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown scope");
     });
@@ -63,7 +63,7 @@ define isolated actor MemoryInvalidationActor as
           return s.revisions[i] == revision &&
             s.generations[i] == generation;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });

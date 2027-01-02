@@ -57,7 +57,7 @@ define isolated actor ActorRouteDirectoryActor as
           s.route_epochs[i] = s.route_epochs[i] + 1;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -77,7 +77,7 @@ define isolated actor ActorRouteDirectoryActor as
           fi
           return Ok(s.placements[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown actor");
     });
@@ -94,7 +94,7 @@ define isolated actor ActorRouteDirectoryActor as
           s.active[i] = false;
           return true;
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return false;
     });
@@ -108,7 +108,7 @@ define isolated actor ActorRouteDirectoryActor as
           if !s.active[i]; then return Err("actor retired"); fi
           return Ok(s.route_epochs[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("unknown actor");
     });

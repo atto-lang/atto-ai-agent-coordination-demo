@@ -43,7 +43,7 @@ test('graph supports dependency fan-in with CAS and fail-closed states', () => {
     's.dependents.size >= 512',
     'prerequisite_pos >= node_pos',
     'if s.sealed || node == prerequisite',
-    'if !found; then dependencies_met = false; fi',
+    'if !found; then set dependencies_met <- false; fi',
     'expected_revision != s.revision',
     's.node_states[i] == 1',
     's.node_states[i] = 3',

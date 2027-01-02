@@ -44,12 +44,12 @@ define isolated actor DecisionTreeActor as
       let bool true_known = false;
       let bool false_known = false;
       for (const existing of s.terminal_ids) {
-        if existing == on_true; then true_known = true; fi
-        if existing == on_false; then false_known = true; fi
+        if existing == on_true; then set true_known <- true; fi
+        if existing == on_false; then set false_known <- true; fi
       }
       for (const existing of s.node_ids) {
-        if existing == on_true; then true_known = true; fi
-        if existing == on_false; then false_known = true; fi
+        if existing == on_true; then set true_known <- true; fi
+        if existing == on_false; then set false_known <- true; fi
       }
       if !true_known || !false_known; then return false; fi
       s.node_ids.add(id);
@@ -72,7 +72,7 @@ define isolated actor DecisionTreeActor as
           if predicate; then return Ok(s.true_targets[i]); fi
           return Ok(s.false_targets[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Err("not a branch");
     });

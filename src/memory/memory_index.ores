@@ -19,7 +19,7 @@ define isolated actor MemoryIndexActor as
         if existing == memory_id && s.subjects[i] == subject &&
            s.repositories[i] == repo && s.branches[i] == branch &&
            s.revisions[i] == revision; then return false; fi
-        i = i + 1;
+        set i <- i + 1;
       }
       s.memory_ids.add(memory_id);
       s.subjects.add(subject);
@@ -45,7 +45,7 @@ define isolated actor MemoryIndexActor as
            results.size < limit; then
           results.add(s.memory_ids[i]);
         fi
-        i = i + 1;
+        set i <- i + 1;
       }
       return Ok(results);
     });
